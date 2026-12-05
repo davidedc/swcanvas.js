@@ -11,6 +11,10 @@
 const CANVAS_WIDE_COMPOSITE_OPS = new Set(['destination-atop', 'destination-in', 'source-in', 'source-out', 'copy']);
 
 class Rasterizer {
+    // fillRect's pre-check for the thin-fill rule: a rect whose device extent across an axis, from
+    // its size, is under this may be under a pixel once its corners are rounded (_fillRectInternal)
+    static THIN_FILL_PRECHECK = 1 + 1e-9;
+
     /**
      * Create a Rasterizer
      * @param {Surface} surface - Target surface for rendering
@@ -270,18 +274,28 @@ class Rasterizer {
         ];
 
         const rectColor = Array.isArray(color) ? new Color(color[0], color[1], color[2], color[3]) : color;
+        // A fill thinner than a device pixel is drawn one pixel thick, faint (PolygonFiller._thinFill).
+        // A rect's device box is known from its size alone, |a|w + |c|h by |b|w + |d|h: only one that
+        // may be under a pixel across an axis (a margin over the rounding of its corners) asks for
+        // the rule, so the rest - nearly every rect - pay nothing for it
+        const t = this._currentOp.transform;
+        const mayBeThin =
+            Math.abs(t.a) * width + Math.abs(t.c) * height < Rasterizer.THIN_FILL_PRECHECK ||
+            Math.abs(t.b) * width + Math.abs(t.d) * height < Rasterizer.THIN_FILL_PRECHECK;
         PolygonFiller.fillPolygons(
             this._surface,
             [rectPolygon],
             rectColor,
             'nonzero',
-            this._currentOp.transform,
+            t,
             this._currentOp.clipMask,
             this._currentOp.globalAlpha,
             1.0,
             this._currentOp.composite,
             this._currentOp.sourceMask,
-            this._currentOp.clipRect
+            this._currentOp.clipRect,
+            null,
+            mayBeThin
         );
     }
 
@@ -487,7 +501,9 @@ class Rasterizer {
                 1.0,
                 this._currentOp.composite,
                 this._ensureSourceMask(),
-                this._currentOp.clipRect
+                this._currentOp.clipRect,
+                null,
+                true // a fill (PolygonFiller._thinFill)
             );
 
             // Perform canvas-wide compositing pass
@@ -505,7 +521,9 @@ class Rasterizer {
                 1.0,
                 this._currentOp.composite,
                 this._currentOp.sourceMask,
-                this._currentOp.clipRect
+                this._currentOp.clipRect,
+                null,
+                true // a fill (PolygonFiller._thinFill)
             );
         }
     }
@@ -534,23 +552,23 @@ class Rasterizer {
         // Get stroke style (Color, Gradient, or Pattern)
         const strokeStyle = this._currentOp.strokeStyle || new Color(0, 0, 0, 255);
 
-        // Sub-pixel stroke rendering: calculate opacity adjustment
+        // A stroke narrower than one DEVICE pixel is drawn one device pixel wide, the missing width taken
+        // out of its opacity (the hairline rule, Context2D's header): keyed on the width the transform
+        // gives it, as the direct strokes key it, so a stroke the transform shrinks below a pixel goes
+        // faint instead of falling between pixel centres, and a narrow one it widens to a pixel or more
+        // is drawn at its true width
+        const transform = this._currentOp.transform;
         let adjustedStrokeProps = strokeProps;
-        let subPixelOpacity = 1.0; // Default for strokes > 1px
-
-        if (strokeProps.lineWidth < 1.0) {
-            // Sub-pixel strokes: render at proportional opacity
-            subPixelOpacity = strokeProps.lineWidth;
-
-            // Render sub-pixel strokes at 1px width
-            // Opacity adjustment handled in paint source evaluation
-            adjustedStrokeProps = { ...strokeProps, lineWidth: 1.0 };
+        let subPixelOpacity = 1.0;
+        const deviceLineWidth = transform.getScaledLineWidth(strokeProps.lineWidth);
+        if (deviceLineWidth < 1.0) {
+            subPixelOpacity = deviceLineWidth;
+            adjustedStrokeProps = { ...strokeProps, lineWidth: strokeProps.lineWidth / deviceLineWidth };
         }
 
         // Generate stroke polygons using geometric approach, round parts flattened for the device
         // size the op transform gives them, relative to the path's own anchor (origin), which the
         // filler places in device space
-        const transform = this._currentOp.transform;
         const origin = { x: 0, y: 0 };
         const strokePolygons = StrokeGenerator.generateStrokePolygons(
             path,

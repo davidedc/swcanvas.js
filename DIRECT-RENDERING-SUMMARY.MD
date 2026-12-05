@@ -210,9 +210,9 @@ width taken out of the OPACITY instead. Every direct stroke entry — `strokeRec
 `strokeRoundRect`, `strokeCircle`, `outerStrokeArc`, `strokeLine`, including the
 rotated branches — dispatches `0 < scaledLineWidth < 1` to its family's
 `stroke1px_*Alpha` renderer at `globalAlpha * scaledLineWidth`. This mirrors the
-generic pipeline's rule (`Rasterizer._strokeInternal`: `lineWidth < 1` renders at
-width 1.0 with `subPixelOpacity = lineWidth`), so a hairline reads lighter than a
-1px stroke on both pipelines — and real browser canvases honour the same
+generic pipeline's rule (`Rasterizer._strokeInternal`: a device width under 1 is
+widened to one device pixel, drawn at `subPixelOpacity` = that width), so a
+hairline reads lighter than a 1px stroke on both pipelines — and real browser canvases honour the same
 hairline-faintness behaviour through their own machinery (measured on Chrome: a
 0.5px black stroke on white reads one uniform mid-gray row), so the stroke
 WEIGHT matches cross-engine too. This is a hairline faintness rule, NOT
@@ -224,10 +224,11 @@ Three properties are load-bearing (contract pinned by core test 055; measured by
 - It keys on the **DEVICE** width (`scaledLineWidth`), not the logical one: a
   0.5-logical stroke at scale 2 is a true 1px stroke and stays on the exact-1px
   path, while a 1-logical stroke inside a shrunk transform goes correctly faint.
-  (The generic pipeline keys on the LOGICAL width — it widens the geometry in
-  user space and lets the CTM scale it — so the two agree at identity and
-  diverge under scale by construction. The direct entries are device-space
-  renderers; that is not a divergence to reconcile.)
+  Both pipelines key it so (core test 103 holds the generic one to it). Keyed
+  on the logical width, as the generic pipeline once was, a width-3 stroke under
+  `scale(0.32)` — 0.96 device px — fell between pixel centres: a horizontal edge
+  drew nothing or a full row by where it lay, a slanted one drew dashes, and an
+  icon drawn scaled down lost whole edges of its outline.
 - The `_Alpha` variant is **always** the target: the opacity product is < 1 by
   construction, so the `_Opaq` twin can never apply on this branch.
 - A hairline paints **exactly the pixel set the exact-1px stroke paints**, at
@@ -255,6 +256,41 @@ core test 068 asserts full-weight fused vs faint standalone per entry, noting
 the circle/arc fused sub-pixel rings can be PARTIAL — the degenerate annulus
 scan — so the pin is about weight, not coverage). Gradient/pattern strokes at
 any width also stay unwired (no `_Alpha` direct renderer; generic path).
+
+### Thin-Fill Rule — fills thinner than a pixel:
+
+The hairline rule, stated for fills (`PolygonFiller._thinFill`, both `fillRect`'s
+generic branch and `fill()`). A fill whose DEVICE bounding box is under one
+pixel across an axis is drawn as that box made exactly one pixel thick along the
+axis — the row (or column) whose centre is nearest the box's centre, a tie
+going up (left) — at an opacity equal to the fill's mean coverage of it (its
+device area over the band's, capped at 1). Sampled at pixel centres as given,
+such a fill covers a centre or not by where it lies: a 0.6-px-tall `fillRect`
+drew a full row across a centre and NOTHING between two. Under the rule:
+
+- a thin rect is one row at its thickness, wherever it lies (every thin fill
+  becomes its device box made one pixel thick, and a rect axis-aligned on the
+  device IS its box, so its long edges stay put);
+- a dot under a pixel both ways is one pixel at its area;
+- a slanted sliver in a thin box is a hairline as long as the box, at its mean
+  thickness;
+- the row is the one a rect exactly 1 px tall at the same centre covers, so the
+  rule is continuous at 1 (and with the stroke hairline's row choice).
+
+A fill a pixel or more across both axes is drawn as given, a thin PART of it
+included (a stub, a sliver between two holes): dropout control inside a larger
+fill is not done. The rule is the generic pipeline's, so it covers `fillRect`
+and `fill()`, `fillRoundRect` and `fillStadium` (which fill their path through
+`fill()`: no direct fill arm), and any direct entry where it falls back to
+`fill()`; the direct fill arms (`fillCircle`, `fillArc`, `fillOuterStrokeArc`,
+the fused `fillStroke*` fills) rasterize on their own terms, and `clearRect`
+clears exactly the pixels whose centres it covers. Contract: core test 103.
+
+Cost: a `fillRect` asks for the rule only when its device extent, read from its
+size alone (|a|w + |c|h by |b|w + |d|h), may be under a pixel, so every other
+rect takes the filler's path exactly as before; a `fill()` always asks, and the
+filler transforms its points once, reads their box, and hands the device
+polygons on, so the path fill is not transformed twice.
 
 ### Shape-Specific Conditions:
 

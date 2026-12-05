@@ -30,23 +30,24 @@
  * A stroke narrower than one device pixel cannot be drawn narrower than one
  * pixel, so the engine draws it AT one pixel and takes the missing width out of
  * the OPACITY instead. That rule is the generic pipeline's
- * (Rasterizer._strokeInternal: any lineWidth < 1 renders at width 1.0 with
- * subPixelOpacity = lineWidth, threaded through PolygonFiller), and every
- * direct stroke entry below restates it:
+ * (Rasterizer._strokeInternal: a stroke whose DEVICE width is under 1 is widened
+ * to one device pixel and drawn at subPixelOpacity = that width, threaded
+ * through PolygonFiller), and every direct stroke entry below restates it:
  *
  *     isHairlineStroke  ->  the family's stroke1px_*Alpha renderer,
  *                           at globalAlpha * scaledLineWidth
+ *
+ * (Fills have the same rule, stated for them: PolygonFiller._thinFill.)
  *
  * Three properties of that spelling are load-bearing:
  *
  * 1. It keys on the DEVICE width (scaledLineWidth, already multiplied by the
  *    transform's uniform scale), not the logical one, so a 0.5-logical stroke
  *    at scale 2 is a true 1px stroke and stays on the exact-1px path, while a
- *    1-logical stroke inside a shrunk island correctly goes faint. (The generic
- *    pipeline keys on the LOGICAL width — it widens the stroke geometry in user
- *    space and lets the CTM scale it — so the two pipelines agree at identity
- *    and diverge under scale by construction. That is not a bug to reconcile:
- *    the direct entries are device-space renderers.)
+ *    1-logical stroke inside a shrunk island correctly goes faint. Both
+ *    pipelines key it so (core test 103 holds the generic one to it): keyed on
+ *    the logical width, a stroke shrunk below a pixel fell between pixel
+ *    centres - an icon drawn scaled down lost whole edges of its outline.
  * 2. The _Alpha variant is ALWAYS the target: the opacity product is < 1 by
  *    construction, so the _Opaq twin can never apply on this branch.
  * 3. It makes the hairline positionally CONTINUOUS with the exact-1px stroke —

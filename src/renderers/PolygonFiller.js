@@ -36,6 +36,9 @@ class PolygonFiller {
      * @param {{x: number, y: number}|null} origin - For a stroke's parts, the integer user point they
      *   are relative to (StrokeGenerator's anchor): they are then filled in their device frame
      *   (_toDeviceFrame). Null for absolute polygons, transformed as given
+     * @param {boolean} thinRule - A FILL's polygons (fillRect, fill()) that may be thinner than a
+     *   device pixel: if they are, they are drawn one pixel thick, faint (_thinFill). Never set for a
+     *   stroke's parts, which have the hairline rule of their own (Rasterizer._strokeInternal)
      */
     static fillPolygons(
         surface,
@@ -49,12 +52,32 @@ class PolygonFiller {
         composite = 'source-over',
         sourceMask = null,
         clipRect = null,
-        origin = null
+        origin = null,
+        thinRule = false
     ) {
         if (polygons.length === 0) return;
         if (IS_DEBUG) {
             if (!PolygonFiller._isValidPaintSource(paintSource)) {
                 throw new Error('Paint source must be a Color, Gradient, or Pattern instance');
+            }
+        }
+
+        // A fill that asks for the thin-fill rule is transformed here, once, and its device box read:
+        // one thinner than a device pixel across an axis is drawn as that box made one pixel thick,
+        // at its coverage of it as opacity, the paint looked up through the same stretch (_thinFill).
+        // Either path then fills the device polygons as they are. Every other fill keeps the paths'
+        // own transform, the hot path untouched
+        let device = null;
+        if (thinRule && origin === null) {
+            device = polygons.map(poly => poly.map(point => transform.transformPoint(point)));
+            const box = PolygonFiller._bounds(device);
+            if (box.maxX - box.minX < 1 || box.maxY - box.minY < 1) {
+                const thin = PolygonFiller._thinFill(device, box, transform);
+                if (thin !== null) {
+                    device = thin.polygons;
+                    transform = thin.transform;
+                    subPixelOpacity *= thin.opacity;
+                }
             }
         }
 
@@ -79,7 +102,8 @@ class PolygonFiller {
                 transform,
                 clipMask,
                 clipRect,
-                origin
+                origin,
+                device
             );
         } else {
             PolygonFiller._fillPolygonsStandard(
@@ -94,9 +118,102 @@ class PolygonFiller {
                 composite,
                 sourceMask,
                 clipRect,
-                origin
+                origin,
+                device
             );
         }
+    }
+
+    /**
+     * A FILL THINNER THAN ONE DEVICE PIXEL across an axis - its device box under a pixel tall or
+     * wide - is drawn as that box made exactly one pixel thick along the axis, at an opacity equal
+     * to the fill's mean coverage of it (its area over the band's, capped at 1): the hairline rule
+     * (Context2D's header) stated for fills. Sampled at pixel centres as given, such a fill covers a
+     * centre or not by where it lies, and is drawn as a full row, as dashes or not at all; drawn
+     * this way it is always drawn, and as heavy as it is thin - a rect 0.6 px tall is one row at
+     * 0.6 wherever it lies; a dot under a pixel both ways is one pixel at its area; a sliver is a
+     * hairline as long as it is, at its mean thickness. A fill a pixel or more across both axes is
+     * drawn as given, a part of it thinner than a pixel included.
+     * The row is the one whose centre is nearest the box's centre, a tie going to the upper one: the
+     * row a 1-px band centred there covers (ceil(centre - 1)), the row a rect exactly 1 px tall
+     * covers, so the rule is continuous at 1 (the column likewise). The band is [row, row + 1),
+     * edges on whole pixels, so the row's centre is inside with half a pixel to spare. A rect IS its
+     * box, so its long edges stay exactly where they were. A gradient or pattern is looked up through
+     * the stretch that maps the box onto the band, so the band samples the paint where the fill lies.
+     * @param {Array} device - The fill's polygons, device space
+     * @param {{minX: number, maxX: number, minY: number, maxY: number}} box - Their box
+     * @param {Transform2D} transform - User to device
+     * @returns {{polygons: Array, box: Object, transform: Transform2D, opacity: number}|null} The band,
+     *   its box, the paint's user-to-device transform, the opacity factor; null for a fill of no area,
+     *   drawn as given (which draws nothing)
+     * @private
+     */
+    static _thinFill(device, box, transform) {
+        const w = box.maxX - box.minX;
+        const h = box.maxY - box.minY;
+        if (!(w > 0 && h > 0)) return null;
+        // Its area, each polygon's by the shoelace formula, unsigned (an overlap counted twice: a thin
+        // fill's parts rarely overlap, and the opacity is capped at 1)
+        let area = 0;
+        for (const poly of device) {
+            let twice = 0;
+            for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+                twice += poly[j].x * poly[i].y - poly[i].x * poly[j].y;
+            }
+            area += Math.abs(twice) / 2;
+        }
+        if (!(area > 0)) return null;
+        let x0 = box.minX;
+        let x1 = box.maxX;
+        let y0 = box.minY;
+        let y1 = box.maxY;
+        let sx = 1;
+        let tx = 0;
+        let sy = 1;
+        let ty = 0;
+        if (h < 1) {
+            y0 = Math.ceil((box.minY + box.maxY) / 2 - 1);
+            y1 = y0 + 1;
+            sy = 1 / h;
+            ty = y0 - box.minY * sy;
+        }
+        if (w < 1) {
+            x0 = Math.ceil((box.minX + box.maxX) / 2 - 1);
+            x1 = x0 + 1;
+            sx = 1 / w;
+            tx = x0 - box.minX * sx;
+        }
+        // The paint's transform: the stretch (device' = (sx x + tx, sy y + ty)) after the op's
+        const t = transform;
+        return {
+            polygons: [[{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }]],
+            box: { minX: x0, maxX: x1, minY: y0, maxY: y1 },
+            transform: new Transform2D([sx * t.a, sy * t.b, sx * t.c, sy * t.d, sx * t.e + tx, sy * t.f + ty]),
+            opacity: Math.min(1, area / ((x1 - x0) * (y1 - y0)))
+        };
+    }
+
+    /**
+     * The box of device polygons, unclamped (the thin-fill rule's; a fill's rows are scanned from
+     * _calculateBounds)
+     * @param {Array} polygons - Device polygons
+     * @returns {{minX: number, maxX: number, minY: number, maxY: number}}
+     * @private
+     */
+    static _bounds(polygons) {
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minY = Infinity;
+        let maxY = -Infinity;
+        for (const poly of polygons) {
+            for (const point of poly) {
+                minX = Math.min(minX, point.x);
+                maxX = Math.max(maxX, point.x);
+                minY = Math.min(minY, point.y);
+                maxY = Math.max(maxY, point.y);
+            }
+        }
+        return { minX, maxX, minY, maxY };
     }
 
     /**
@@ -187,7 +304,8 @@ class PolygonFiller {
         transform,
         clipMask,
         clipRect = null,
-        origin = null
+        origin = null,
+        device = null
     ) {
         // Pre-compute packed color outside hot loop
         const packedColor = Surface.packColor(color.r, color.g, color.b, 255);
@@ -199,9 +317,10 @@ class PolygonFiller {
         const clipX1m1 = clipRect ? clipRect.x1 - 1 : (width - 1);
 
         // Transform all polygon vertices - a stroke's parts into its device frame, rows and columns
-        // counted from (ox, oy) (_toDeviceFrame)
+        // counted from (ox, oy) (_toDeviceFrame) - unless fillPolygons has (a fill asking for the
+        // thin-fill rule: device)
         const frame = origin === null ? null : PolygonFiller._toDeviceFrame(polygons, transform, origin);
-        const transformedPolygons =
+        const transformedPolygons = device !== null ? device :
             frame === null ? polygons.map(poly => poly.map(point => transform.transformPoint(point))) : frame.polygons;
         const ox = frame === null ? 0 : frame.ox;
         const oy = frame === null ? 0 : frame.oy;
@@ -302,7 +421,8 @@ class PolygonFiller {
         composite,
         sourceMask,
         clipRect = null,
-        origin = null
+        origin = null,
+        device = null
     ) {
         // Mark path-based rendering for testing (helps verify direct rendering is used when expected)
         // Check for Context2D existence since PolygonFiller may be used in isolation (e.g., unit tests)
@@ -311,9 +431,10 @@ class PolygonFiller {
         }
 
         // Transform all polygon vertices - a stroke's parts into its device frame, rows and columns
-        // counted from (ox, oy) (_toDeviceFrame)
+        // counted from (ox, oy) (_toDeviceFrame) - unless fillPolygons has (a fill asking for the
+        // thin-fill rule: device)
         const frame = origin === null ? null : PolygonFiller._toDeviceFrame(polygons, transform, origin);
-        const transformedPolygons =
+        const transformedPolygons = device !== null ? device :
             frame === null ? polygons.map(poly => poly.map(point => transform.transformPoint(point))) : frame.polygons;
         const ox = frame === null ? 0 : frame.ox;
         const oy = frame === null ? 0 : frame.oy;
