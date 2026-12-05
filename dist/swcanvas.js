@@ -7665,9 +7665,11 @@ class QuadScanOps {
             return null; // Caller handles zero-length case
         }
 
-        const invLineLength = 1 / lineLength;
-        const perpX = -dy * invLineLength;
-        const perpY = dx * invLineLength;
+        // The unit normal by DIVIDING by the length, as StrokeGenerator._createSegment makes stroke()'s: never by
+        // scaling by its reciprocal (x * (1 / x) can be an ulp short of 1, and an axis-aligned quad's sides must lie
+        // exactly halfThickness out), and the same arithmetic as stroke()'s, so a tie is answered the same (core 095)
+        const perpX = -dy / lineLength;
+        const perpY = dx / lineLength;
         const perpXHalf = perpX * halfThickness;
         const perpYHalf = perpY * halfThickness;
 
@@ -13210,12 +13212,13 @@ class LineOps {
             let x2i = ox + Math.floor(x2);
             let y2i = oy + Math.floor(y2);
 
-            // Shorten horizontal/vertical lines by 1 pixel to match HTML5 Canvas
+            // Shorten horizontal/vertical lines by 1 pixel to match HTML5 Canvas - one or the other: a vertical line
+            // one pixel long is a single point once shortened, and shortening that point again as if it were a
+            // horizontal line would widen it to two pixels (core test 102)
             if (x1i === x2i) {
                 if (y2i > y1i) y2i--;
                 else y1i--;
-            }
-            if (y1i === y2i) {
+            } else if (y1i === y2i) {
                 if (x2i > x1i) x2i--;
                 else x1i--;
             }
@@ -21312,8 +21315,13 @@ class StrokeGenerator {
      * @private
      */
     static _createSegment(p1, p2, halfWidth, length) {
-        // Calculate unit vectors
-        const direction = p2.subtract(p1).scale(1 / length);
+        // Calculate unit vectors - by DIVIDING by the length, never by scaling by its reciprocal: x / x is exactly 1,
+        // x * (1 / x) is not (347 * (1 / 347) = 0.9999999999999999). An axis-aligned segment's length is exactly its
+        // one non-zero component, so its direction is exactly a unit axis and its sides exactly halfWidth from its
+        // centre line; an ulp short, a band of odd width centred on a pixel boundary, whose long edges pass exactly
+        // through pixel centres, holds one centre too few - a 1-px line vanishes at some lengths (core test 102).
+        const delta = p2.subtract(p1);
+        const direction = new Point(delta.x / length, delta.y / length);
         const normal = new Point(-direction.y, direction.x); // Perpendicular
 
         // Generate rectangular body for segment

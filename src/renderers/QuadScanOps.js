@@ -69,9 +69,11 @@ class QuadScanOps {
             return null; // Caller handles zero-length case
         }
 
-        const invLineLength = 1 / lineLength;
-        const perpX = -dy * invLineLength;
-        const perpY = dx * invLineLength;
+        // The unit normal by DIVIDING by the length, as StrokeGenerator._createSegment makes stroke()'s: never by
+        // scaling by its reciprocal (x * (1 / x) can be an ulp short of 1, and an axis-aligned quad's sides must lie
+        // exactly halfThickness out), and the same arithmetic as stroke()'s, so a tie is answered the same (core 095)
+        const perpX = -dy / lineLength;
+        const perpY = dx / lineLength;
         const perpXHalf = perpX * halfThickness;
         const perpYHalf = perpY * halfThickness;
 

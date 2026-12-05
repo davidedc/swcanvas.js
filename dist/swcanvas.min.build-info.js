@@ -1,10 +1,10 @@
 // SWCanvas Build Information
-// Generated: 2026-11-19T11:32:11.141Z
+// Generated: 2026-12-05T18:09:22.194Z
 window.SWCANVAS_BUILD_INFO = {
-  "timestamp": "2026-11-19T11:32:11.141Z",
-  "commit": "bb44ed2",
-  "commitFull": "bb44ed236177a61f1c470801b7a63358a7661ba6",
-  "branch": "correctness-arc",
+  "timestamp": "2026-12-05T18:09:22.194Z",
+  "commit": "3d9a301",
+  "commitFull": "3d9a301d3ccb1b608efd493b2a7a00b6835320b2",
+  "branch": "fix/stroke-direction-exact",
   "version": "1.0.0",
   "type": "min"
 };

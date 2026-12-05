@@ -515,8 +515,13 @@ class StrokeGenerator {
      * @private
      */
     static _createSegment(p1, p2, halfWidth, length) {
-        // Calculate unit vectors
-        const direction = p2.subtract(p1).scale(1 / length);
+        // Calculate unit vectors - by DIVIDING by the length, never by scaling by its reciprocal: x / x is exactly 1,
+        // x * (1 / x) is not (347 * (1 / 347) = 0.9999999999999999). An axis-aligned segment's length is exactly its
+        // one non-zero component, so its direction is exactly a unit axis and its sides exactly halfWidth from its
+        // centre line; an ulp short, a band of odd width centred on a pixel boundary, whose long edges pass exactly
+        // through pixel centres, holds one centre too few - a 1-px line vanishes at some lengths (core test 102).
+        const delta = p2.subtract(p1);
+        const direction = new Point(delta.x / length, delta.y / length);
         const normal = new Point(-direction.y, direction.x); // Perpendicular
 
         // Generate rectangular body for segment

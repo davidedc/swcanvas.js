@@ -69,12 +69,13 @@ class LineOps {
             let x2i = ox + Math.floor(x2);
             let y2i = oy + Math.floor(y2);
 
-            // Shorten horizontal/vertical lines by 1 pixel to match HTML5 Canvas
+            // Shorten horizontal/vertical lines by 1 pixel to match HTML5 Canvas - one or the other: a vertical line
+            // one pixel long is a single point once shortened, and shortening that point again as if it were a
+            // horizontal line would widen it to two pixels (core test 102)
             if (x1i === x2i) {
                 if (y2i > y1i) y2i--;
                 else y1i--;
-            }
-            if (y1i === y2i) {
+            } else if (y1i === y2i) {
                 if (x2i > x1i) x2i--;
                 else x1i--;
             }
