@@ -406,15 +406,10 @@ class RectOpsAA {
         if (rowRight <= rowLeft || yEnd <= yStart) return;
 
         if (clipBuffer) {
+            // Each row through the engine's one masked opaque run fill
             for (let py = yStart; py < yEnd; py++) {
                 const base = py * surfaceWidth;
-                for (let px = rowLeft; px < rowRight; px++) {
-                    const pixelIndex = base + px;
-                    const byteIndex = pixelIndex >> 3;
-                    const bitIndex = pixelIndex & 7;
-                    if (!(clipBuffer[byteIndex] & (1 << bitIndex))) continue;
-                    data32[pixelIndex] = packedColor;
-                }
+                SpanOps.fillUnderMask_Opaq(data32, base + rowLeft, base + rowRight, packedColor, clipBuffer);
             }
         } else {
             // No clip mask: each row is a contiguous run of one packed color, so a native

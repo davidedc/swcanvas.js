@@ -1358,6 +1358,27 @@ current consumers:
      short segments 0.66–0.70×, i.e. 0.71–0.79× the engine before entry 33's triangles), curve
      strokes 0.62–0.82×, rotated rounded-rect strokes 0.67–0.83× opaque and 0.68–0.85×
      translucent.
+36. **DONE (2026-12-07): the clip mask is built and read a byte at a time.** Asked for by
+   Fizzygum's rounded-window clip again: painted in one piece over a large window, its cost was
+   per pixel twice — the build set one bit per pixel through `ClipMask.setPixel`, and an opaque
+   fill under the mask tested one bit per pixel where the unclipped path writes a row with one
+   native `TypedArray.fill`. The build was the larger part.
+   - The build: `_fillClipMaskSpans` sets each span with `ClipMask.setSpanVisible` →
+     `BitBuffer.setRun`, the partial bytes at either end by mask and every whole byte between
+     them in one native fill.
+   - The fill: `SpanOps.fillUnderMask_Opaq` is the one masked opaque run fill, called by
+     `SpanOps.fill_Opaq`, `PolygonFiller._fillPolygonsDirect` and `RectOpsAA.fill_AA_Opaq`
+     (three copies of the per-pixel loop before). A 0 byte is skipped, a 0xFF byte and every
+     0xFF byte after it inside the run are written with one native fill, and only a mixed byte is
+     tested bit by bit — the all-ones read the clipping plan's §7 had filed as marginal.
+   - Identical by construction, and checked: an old-vs-new harness of seeded scenes (odd canvas
+     sizes, nested rounded-rect, circle, star, rotated and axis-rect clips, under every fill kind,
+     strokes, `drawImage`, `clearRect`, shadows, non-source-over composites) reads the same pixels
+     over 34,000 scenes and catches each of two planted off-by-ones.
+   - Fizzygum's 1600×1000 window drag with its rounded clip in one piece paints in 0.71× the time
+     at dpr 1 (11.6 → 8.25 ms a frame) and 0.61× at dpr 2 (35.0 → 21.35 ms). Unclipped opaque fills
+     whose code shape moved (circle, rect, rounded rect and its corners, affine rect: 35
+     configurations) are at parity, 0.999× overall.
 
 ---
 

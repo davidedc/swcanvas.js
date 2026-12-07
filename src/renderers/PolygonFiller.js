@@ -370,28 +370,11 @@ class PolygonFiller {
 
                     if (startX <= endX) {
                         // Direct span fill with 32-bit writes
-                        let pixelIndex = y * width + startX;
+                        const pixelIndex = y * width + startX;
                         const endIndex = y * width + endX + 1;
 
                         if (clipBuffer) {
-                            // With clipping - use byte-level skip optimization
-                            while (pixelIndex < endIndex) {
-                                const byteIndex = pixelIndex >> 3;
-
-                                // Skip fully clipped bytes (8 pixels at a time)
-                                if (clipBuffer[byteIndex] === 0) {
-                                    const nextByteBoundary = (byteIndex + 1) << 3;
-                                    pixelIndex = Math.min(nextByteBoundary, endIndex);
-                                    continue;
-                                }
-
-                                // Check individual pixel within partially visible byte
-                                const bitIndex = pixelIndex & 7;
-                                if (clipBuffer[byteIndex] & (1 << bitIndex)) {
-                                    data32[pixelIndex] = packedColor;
-                                }
-                                pixelIndex++;
-                            }
+                            SpanOps.fillUnderMask_Opaq(data32, pixelIndex, endIndex, packedColor, clipBuffer);
                         } else {
                             // No clipping - contiguous run of one packed color, so a native
                             // TypedArray.fill beats the per-pixel loop (O1,
@@ -1472,9 +1455,8 @@ class PolygonFiller {
                 const startX = Math.max(minX, Math.ceil(crossX[i] - 0.5));
                 const endX = Math.min(maxX, Math.ceil(crossX[i + 1] - 0.5) - 1);
 
-                for (let x = startX; x <= endX; x++) {
-                    clipMask.setPixel(x, y, true); // Set pixel to visible
-                }
+                // the span's columns [startX, endX] made visible, a byte at a time
+                clipMask.setSpanVisible(y, startX, endX + 1);
             }
         }
     }

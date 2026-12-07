@@ -10,6 +10,7 @@
   - §5.1–5.2: "a rect clip under a mask takes the bitmask path", "`_clipRect = null` after a bitmask clip", and `_clipIsRect`.
   - §5.4: the bbox derived from the mask. The rect now bounds every mask by construction.
   - §6.6: "deep-clone when !clipIsRect".
+  - §1.3's per-pixel mask build and §1.4's span read that skips only all-0 bytes: the mask is built a byte at a time, and an opaque fill writes runs of all-1 bytes natively (§7's "all-ones byte detection", landed once Fizzygum's rounded clip made the residual bitmask path hot). See `DIRECT-RENDERING-SUMMARY.MD` §9 entry 36.
 - **Still OPEN:**
   - §9 Stage 4: Cohen-Sutherland endpoint clipping for 1px strokes in `LineOps`, and the `CircleOps` bbox hoist. Still gated on profiling showing 1px strokes hot.
   - Stage 5's optional items.

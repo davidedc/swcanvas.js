@@ -7408,7 +7408,8 @@ class AtlasLRU {
  * ---------------
  * Layer 0 (Foundation): Uses inline markers for pixel blending.
  *   - Called by: RectOpsAA, RectOpsRot, CircleOps, LineOps, ArcOps,
- *                RoundedRectOpsAA, RoundedRectOpsRot, QuadScanOps
+ *                RoundedRectOpsAA, RoundedRectOpsRot, QuadScanOps,
+ *                PolygonFiller (fillUnderMask_Opaq)
  *
  * BOUNDS CONTRACT:
  * ----------------
@@ -7430,9 +7431,13 @@ class AtlasLRU {
  *
  * Methods check each pixel against clipBuffer (with byte-skip optimization)
  * before writing. Passing clipBuffer=null disables clipping checks.
+ * fillUnderMask_Opaq is the engine's one masked opaque run fill: fill_Opaq,
+ * PolygonFiller._fillPolygonsDirect and RectOpsAA.fill_AA_Opaq hand it their
+ * masked rows, and it writes whole fully-visible bytes of the mask natively.
  *
  * NAMING PATTERN: {operation}_{opacity}
  *   - fill_Opaq: Opaque span fill (32-bit writes)
+ *   - fillUnderMask_Opaq: Opaque run fill under a clip mask (called by the above)
  *   - fill_Alpha: Semi-transparent span fill (uses inline BLEND_ALPHA marker)
  */
 class SpanOps {
@@ -7471,33 +7476,64 @@ class SpanOps {
 
         const yi = Math.floor(y);
         const x = Math.floor(startX);
-        let pixelIndex = yi * surfaceWidth + x;
+        const pixelIndex = yi * surfaceWidth + x;
         const endIndex = pixelIndex + length;
 
         if (clipBuffer) {
-            // With clipping
-            while (pixelIndex < endIndex) {
-                const byteIndex = pixelIndex >> 3;
-
-                // Skip fully clipped bytes
-                if (clipBuffer[byteIndex] === 0) {
-                    const nextByteBoundary = (byteIndex + 1) << 3;
-                    pixelIndex = Math.min(nextByteBoundary, endIndex);
-                    continue;
-                }
-
-                const bitIndex = pixelIndex & 7;
-                if (clipBuffer[byteIndex] & (1 << bitIndex)) {
-                    data32[pixelIndex] = packedColor;
-                }
-                pixelIndex++;
-            }
+            SpanOps.fillUnderMask_Opaq(data32, pixelIndex, endIndex, packedColor, clipBuffer);
         } else {
             // No clipping - optimized path. The span is a contiguous run of one packed color,
             // so a single native TypedArray.fill beats a per-pixel JS loop for the hundreds-of-px
             // spans of window/panel fills (O1, docs/runtime-performance-optimization-plan.md §5B).
             // Byte-identical: same value written to the same [pixelIndex, endIndex) indices.
             data32.fill(packedColor, pixelIndex, endIndex);
+        }
+    }
+
+    /**
+     * One packed opaque color over the linear pixel run [pixelIndex, endIndex),
+     * written only where the clip mask's bit is 1 — the engine's one masked
+     * opaque run fill (fill_Opaq, PolygonFiller._fillPolygonsDirect and
+     * RectOpsAA's axis-aligned fill all hand their masked rows here). The mask
+     * is read a byte (8 pixels) at a time: a 0 byte is skipped whole, a 0xFF
+     * byte and every 0xFF byte after it inside the run are written with one
+     * native TypedArray.fill, and only a mixed byte is tested bit by bit. Inside
+     * a large clip shape nearly every byte is 0xFF, so a masked fill there costs
+     * about what an unclipped one does. Byte-identical to testing every pixel's
+     * bit: the same packed value lands on exactly the pixels whose bit is 1.
+     * @param {Uint32Array} data32 - 32-bit view of surface pixel data
+     * @param {number} pixelIndex - First linear pixel index (inclusive)
+     * @param {number} endIndex - Last linear pixel index (exclusive), same row
+     * @param {number} packedColor - Pre-packed 32-bit RGBA color
+     * @param {Uint8Array} clipBuffer - Clip mask bits, 1 = visible
+     */
+    static fillUnderMask_Opaq(data32, pixelIndex, endIndex, packedColor, clipBuffer) {
+        while (pixelIndex < endIndex) {
+            const byteIndex = pixelIndex >> 3;
+            const bits = clipBuffer[byteIndex];
+
+            // A fully clipped byte: skip the rest of it
+            if (bits === 0) {
+                pixelIndex = Math.min((byteIndex + 1) << 3, endIndex);
+                continue;
+            }
+
+            // A fully visible byte: fill to its end, then on through every
+            // fully visible byte that lies wholly inside the run
+            if (bits === 0xff) {
+                let runEnd = (byteIndex + 1) << 3;
+                while (runEnd + 8 <= endIndex && clipBuffer[runEnd >> 3] === 0xff) runEnd += 8;
+                if (runEnd > endIndex) runEnd = endIndex;
+                data32.fill(packedColor, pixelIndex, runEnd);
+                pixelIndex = runEnd;
+                continue;
+            }
+
+            // A mixed byte: this pixel's own bit
+            if (bits & (1 << (pixelIndex & 7))) {
+                data32[pixelIndex] = packedColor;
+            }
+            pixelIndex++;
         }
     }
 
@@ -10104,15 +10140,10 @@ if (__outA > 0) {
         if (rowRight <= rowLeft || yEnd <= yStart) return;
 
         if (clipBuffer) {
+            // Each row through the engine's one masked opaque run fill
             for (let py = yStart; py < yEnd; py++) {
                 const base = py * surfaceWidth;
-                for (let px = rowLeft; px < rowRight; px++) {
-                    const pixelIndex = base + px;
-                    const byteIndex = pixelIndex >> 3;
-                    const bitIndex = pixelIndex & 7;
-                    if (!(clipBuffer[byteIndex] & (1 << bitIndex))) continue;
-                    data32[pixelIndex] = packedColor;
-                }
+                SpanOps.fillUnderMask_Opaq(data32, base + rowLeft, base + rowRight, packedColor, clipBuffer);
             }
         } else {
             // No clip mask: each row is a contiguous run of one packed color, so a native
@@ -19809,28 +19840,11 @@ class PolygonFiller {
 
                     if (startX <= endX) {
                         // Direct span fill with 32-bit writes
-                        let pixelIndex = y * width + startX;
+                        const pixelIndex = y * width + startX;
                         const endIndex = y * width + endX + 1;
 
                         if (clipBuffer) {
-                            // With clipping - use byte-level skip optimization
-                            while (pixelIndex < endIndex) {
-                                const byteIndex = pixelIndex >> 3;
-
-                                // Skip fully clipped bytes (8 pixels at a time)
-                                if (clipBuffer[byteIndex] === 0) {
-                                    const nextByteBoundary = (byteIndex + 1) << 3;
-                                    pixelIndex = Math.min(nextByteBoundary, endIndex);
-                                    continue;
-                                }
-
-                                // Check individual pixel within partially visible byte
-                                const bitIndex = pixelIndex & 7;
-                                if (clipBuffer[byteIndex] & (1 << bitIndex)) {
-                                    data32[pixelIndex] = packedColor;
-                                }
-                                pixelIndex++;
-                            }
+                            SpanOps.fillUnderMask_Opaq(data32, pixelIndex, endIndex, packedColor, clipBuffer);
                         } else {
                             // No clipping - contiguous run of one packed color, so a native
                             // TypedArray.fill beats the per-pixel loop (O1,
@@ -20911,9 +20925,8 @@ class PolygonFiller {
                 const startX = Math.max(minX, Math.ceil(crossX[i] - 0.5));
                 const endX = Math.min(maxX, Math.ceil(crossX[i + 1] - 0.5) - 1);
 
-                for (let x = startX; x <= endX; x++) {
-                    clipMask.setPixel(x, y, true); // Set pixel to visible
-                }
+                // the span's columns [startX, endX] made visible, a byte at a time
+                clipMask.setSpanVisible(y, startX, endX + 1);
             }
         }
     }
@@ -22058,6 +22071,30 @@ class BitBuffer {
     }
 
     /**
+     * Set the bits of linear pixel indices [from, to) to 1: the partial bytes at
+     * either end by mask, every whole byte between them in one native fill. The
+     * same bits a setPixel(…, true) per index would set, for a caller that keeps
+     * [from, to) inside the buffer (ClipMask.setSpanVisible clamps first).
+     * @param {number} from - First linear pixel index (inclusive)
+     * @param {number} to - Last linear pixel index (exclusive)
+     */
+    setRun(from, to) {
+        if (to <= from) return;
+        const buffer = this._buffer;
+        const firstByte = from >> 3;
+        const lastByte = (to - 1) >> 3;
+        const headMask = (0xff << (from & 7)) & 0xff; // bits (from & 7) .. 7
+        const tailMask = 0xff >> (7 - ((to - 1) & 7)); // bits 0 .. ((to - 1) & 7)
+        if (firstByte === lastByte) {
+            buffer[firstByte] |= headMask & tailMask;
+            return;
+        }
+        buffer[firstByte] |= headMask;
+        if (lastByte - firstByte > 1) buffer.fill(0xff, firstByte + 1, lastByte);
+        buffer[lastByte] |= tailMask;
+    }
+
+    /**
      * Clear all bits (set to 0)
      */
     clear() {
@@ -22593,6 +22630,24 @@ class ClipMask {
      */
     setPixel(x, y, visible) {
         this._bitBuffer.setPixel(x, y, visible);
+    }
+
+    /**
+     * Make the pixels [x0, x1) of row y visible: exactly setPixel(x, y, true) for
+     * each x, out-of-bounds pixels ignored as setPixel ignores them, written a
+     * byte at a time (BitBuffer.setRun) — what a clip() path's mask build does
+     * for every span it covers (PolygonFiller._fillClipMaskSpans).
+     * @param {number} y - Row
+     * @param {number} x0 - First column (inclusive)
+     * @param {number} x1 - Last column (exclusive)
+     */
+    setSpanVisible(y, x0, x1) {
+        if (y < 0 || y >= this.height) return;
+        if (x0 < 0) x0 = 0;
+        if (x1 > this.width) x1 = this.width;
+        if (x1 <= x0) return;
+        const rowStart = y * this.width;
+        this._bitBuffer.setRun(rowStart + x0, rowStart + x1);
     }
 
     /**

@@ -821,7 +821,7 @@ cat src/renderers/RoundedRectOpsAA.js >> dist/swcanvas.js
 The effective clip is `(_clipMask ?? all visible) AND (_clipRect ?? whole surface)`, the intersection of every `clip()` since the matching `save()`. It is held in two parts because nearly every real clip is an axis-aligned integer rect (4 ints), while a general clip needs a canvas-sized 1-bit `ClipMask`. The authoritative description is the CLIPPING header of `src/core/Context2D.js`.
 
 - **A rect `clip()`** is one whose device-space path is exactly an axis-aligned rect. `_detectAxisAlignedRect` returns the exact pixel set that path's mask would expose. Such a clip only intersects `_clipRect`. It never builds or touches a mask, whether or not one is installed.
-- **Any other `clip()`** rasterises its path into a fresh all-clipped `ClipMask`, and only inside the current `_clipRect`: `PolygonFiller.fillPolygonsToClipMask(..., bound)` yields path ∩ rect without a full-surface rect mask or a full-surface raster.
+- **Any other `clip()`** rasterises its path into a fresh all-clipped `ClipMask`, and only inside the current `_clipRect`: `PolygonFiller.fillPolygonsToClipMask(..., bound)` yields path ∩ rect without a full-surface rect mask or a full-surface raster, each span set a byte at a time (`ClipMask.setSpanVisible`).
   - It ANDs the previous mask into the fresh one over the rect's rows (`ClipMask.intersectWithRows`), then installs it.
   - The rect stays, and keeps clamping draws.
 - **An installed mask is IMMUTABLE.** `clip()` swaps in a new mask instead of editing the old one. So `save()` shares the mask by reference, and `restore()` puts the reference back. Neither copies a bitmap.
@@ -847,7 +847,7 @@ SWCanvas enforces that every pixel write path checks clipping **EXACTLY ONCE**. 
 | Layer | Clipping Responsibility | Bounds Responsibility | Example Methods |
 |-------|------------------------|----------------------|-----------------|
 | **Inline Markers** | NONE - caller must check | NONE - caller must check | `BLEND_ALPHA`, `SET_OPAQUE` |
-| **SpanOps** | YES - primary checkpoint | NONE - caller must clamp | `fill_Opaq()`, `fill_Alpha()` |
+| **SpanOps** | YES - primary checkpoint | NONE - caller must clamp | `fill_Opaq()`, `fillUnderMask_Opaq()`, `fill_Alpha()` |
 | **Shape *Ops** | Delegate OR inline (never both) | YES - clamp before SpanOps | See method `@param` annotations |
 
 ### The Two Rendering Paths
@@ -857,7 +857,7 @@ SWCanvas enforces that every pixel write path checks clipping **EXACTLY ONCE**. 
 Shape renderer → clamp bounds → SpanOps.fill_* → clipBuffer check → pixel write
 ```
 - Callers MUST clamp coordinates to canvas bounds BEFORE calling SpanOps
-- SpanOps handles clipping with byte-skip optimization
+- SpanOps handles clipping a mask byte (8 pixels) at a time: a 0 byte is skipped, and an opaque fill writes a run of 0xFF bytes with one native fill (`fillUnderMask_Opaq`, also the masked rows of `PolygonFiller._fillPolygonsDirect` and `RectOpsAA.fill_AA_Opaq`), so an opaque fill inside a large clip shape costs about what an unclipped one does
 - SpanOps TRUSTS that bounds are valid (debug assertions verify in development)
 
 **Path B: Per-Pixel Rendering** (1px strokes, Bresenham lines)

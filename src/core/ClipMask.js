@@ -58,6 +58,24 @@ class ClipMask {
     }
 
     /**
+     * Make the pixels [x0, x1) of row y visible: exactly setPixel(x, y, true) for
+     * each x, out-of-bounds pixels ignored as setPixel ignores them, written a
+     * byte at a time (BitBuffer.setRun) — what a clip() path's mask build does
+     * for every span it covers (PolygonFiller._fillClipMaskSpans).
+     * @param {number} y - Row
+     * @param {number} x0 - First column (inclusive)
+     * @param {number} x1 - Last column (exclusive)
+     */
+    setSpanVisible(y, x0, x1) {
+        if (y < 0 || y >= this.height) return;
+        if (x0 < 0) x0 = 0;
+        if (x1 > this.width) x1 = this.width;
+        if (x1 <= x0) return;
+        const rowStart = y * this.width;
+        this._bitBuffer.setRun(rowStart + x0, rowStart + x1);
+    }
+
+    /**
      * Check if a pixel is clipped (convenience method)
      * @param {number} x - X coordinate
      * @param {number} y - Y coordinate

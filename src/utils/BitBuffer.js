@@ -101,6 +101,30 @@ class BitBuffer {
     }
 
     /**
+     * Set the bits of linear pixel indices [from, to) to 1: the partial bytes at
+     * either end by mask, every whole byte between them in one native fill. The
+     * same bits a setPixel(…, true) per index would set, for a caller that keeps
+     * [from, to) inside the buffer (ClipMask.setSpanVisible clamps first).
+     * @param {number} from - First linear pixel index (inclusive)
+     * @param {number} to - Last linear pixel index (exclusive)
+     */
+    setRun(from, to) {
+        if (to <= from) return;
+        const buffer = this._buffer;
+        const firstByte = from >> 3;
+        const lastByte = (to - 1) >> 3;
+        const headMask = (0xff << (from & 7)) & 0xff; // bits (from & 7) .. 7
+        const tailMask = 0xff >> (7 - ((to - 1) & 7)); // bits 0 .. ((to - 1) & 7)
+        if (firstByte === lastByte) {
+            buffer[firstByte] |= headMask & tailMask;
+            return;
+        }
+        buffer[firstByte] |= headMask;
+        if (lastByte - firstByte > 1) buffer.fill(0xff, firstByte + 1, lastByte);
+        buffer[lastByte] |= tailMask;
+    }
+
+    /**
      * Clear all bits (set to 0)
      */
     clear() {
