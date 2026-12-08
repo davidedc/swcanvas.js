@@ -17168,6 +17168,149 @@ if (__outA > 0) {
 }
 
 /**
+ * BlitOps - Static methods that copy image texels onto the surface
+ * Used by drawImage (Rasterizer._drawImageAsCopy) for the draws whose every device pixel takes
+ * one texel at a fixed integer offset (Rasterizer._drawsAsCopy): the per-pixel loop's inverse
+ * map, containment test and sampling then reduce to an index step, so a row is a run of 32-bit
+ * texel reads.
+ *
+ * BOUNDS CONTRACT:
+ * ----------------
+ * BlitOps TRUSTS that callers provide the final, non-empty extent:
+ *   1. [x0, x1) lies in [0, surfaceWidth) and [y0, y1) in [0, surfaceHeight), x0 < x1, y0 < y1
+ *   2. the texels the extent maps to, [imageX0, imageX0 + x1 - x0) by
+ *      [imageY0, imageY0 + y1 - y0), lie inside the image
+ *
+ * In development builds, assertions verify these invariants and throw
+ * descriptive errors if violated. In production builds, assertions are
+ * stripped for maximum performance.
+ *
+ * CLIPPING CONTRACT:
+ * ------------------
+ * BlitOps takes no clip mask: the caller clamps the extent to the clip rect, and a draw under a
+ * clip mask keeps the per-pixel loop, which tests each pixel's bit.
+ *
+ * ORDER:
+ * ------
+ * Rows top to bottom, pixels left to right, one texel read and one pixel written at a time, as
+ * the per-pixel loop does, never a block copy: a canvas drawn onto itself, its rects
+ * overlapping, then reads each texel when the per-pixel loop would, after the same writes.
+ *
+ * NAMING PATTERN: {operation}_{opacity} (as SpanOps)
+ *   - copy_Any: step-1 source-over copy of texels of any alpha (32-bit reads, a 32-bit write
+ *     for an opaque result, the inline SOURCE_OVER_TRANSLUCENT marker for a translucent one)
+ */
+class BlitOps {
+    /**
+     * Source-over copy of an image rect onto the surface at step 1: device pixel (x, y) of the
+     * extent takes texel (imageX0 + x - x0, imageY0 + y - y0). Byte-identical to drawImage's
+     * per-pixel loop on a draw Rasterizer._drawsAsCopy admits: a texel whose final alpha is 0
+     * leaves the pixel, 255 writes the texel with alpha 255, and anything else composites it
+     * through the per-pixel loop's own translucent arms (SOURCE_OVER_TRANSLUCENT).
+     * Surface and image words are read little-endian (RGBA bytes, R lowest), as Surface.data32.
+     * @param {Uint32Array} image32 - 32-bit view of the image's RGBA texels
+     * @param {number} imageWidth - Image width in texels (its row stride)
+     * @param {Uint8ClampedArray} data - 8-bit view of surface pixel data
+     * @param {Uint32Array} data32 - 32-bit view of surface pixel data
+     * @param {number} surfaceWidth - Surface width in pixels
+     * @param {number} surfaceHeight - Surface height in pixels
+     * @param {number} x0 - First device column (inclusive)
+     * @param {number} y0 - First device row (inclusive)
+     * @param {number} x1 - Last device column (exclusive)
+     * @param {number} y1 - Last device row (exclusive)
+     * @param {number} imageX0 - Texel column copied to device column x0
+     * @param {number} imageY0 - Texel row copied to device row y0
+     * @param {Uint8Array} finalAlphas - The final source alpha of each texel alpha, after globalAlpha
+     *   (Rasterizer._finalSourceAlphas)
+     */
+    static copy_Any(
+        image32,
+        imageWidth,
+        data,
+        data32,
+        surfaceWidth,
+        surfaceHeight,
+        x0,
+        y0,
+        x1,
+        y1,
+        imageX0,
+        imageY0,
+        finalAlphas
+    ) {
+        if (IS_DEBUG) {
+            if (x0 < 0 || x1 > surfaceWidth || x0 >= x1) {
+                throw new Error(`BlitOps.copy_Any: columns out of bounds: [${x0}, ${x1}), surfaceWidth=${surfaceWidth}`);
+            }
+            if (y0 < 0 || y1 > surfaceHeight || y0 >= y1) {
+                throw new Error(`BlitOps.copy_Any: rows out of bounds: [${y0}, ${y1}), surfaceHeight=${surfaceHeight}`);
+            }
+            const imageHeight = image32.length / imageWidth;
+            if (imageX0 < 0 || imageX0 + (x1 - x0) > imageWidth) {
+                throw new Error(
+                    `BlitOps.copy_Any: texel columns out of the image: [${imageX0}, ${imageX0 + (x1 - x0)}), imageWidth=${imageWidth}`
+                );
+            }
+            if (imageY0 < 0 || imageY0 + (y1 - y0) > imageHeight) {
+                throw new Error(
+                    `BlitOps.copy_Any: texel rows out of the image: [${imageY0}, ${imageY0 + (y1 - y0)}), imageHeight=${imageHeight}`
+                );
+            }
+            if (finalAlphas.length !== 256) {
+                throw new Error(`BlitOps.copy_Any: finalAlphas has ${finalAlphas.length} entries, must have 256`);
+            }
+        }
+
+        const rowLength = x1 - x0;
+        let texelRow = imageY0 * imageWidth + imageX0;
+        let pixelRow = y0 * surfaceWidth + x0;
+        for (let y = y0; y < y1; y++) {
+            const rowEnd = pixelRow + rowLength;
+            for (let pixelIndex = pixelRow, texelIndex = texelRow; pixelIndex < rowEnd; pixelIndex++, texelIndex++) {
+                const texel = image32[texelIndex];
+                const finalSrcA = finalAlphas[texel >>> 24];
+                if (finalSrcA === 0) continue;
+                if (finalSrcA === 255) {
+                    // The texel's colour with alpha 255
+                    data32[pixelIndex] = (texel & 0x00ffffff) | 0xff000000;
+                    continue;
+                }
+                const srcR = texel & 0xff;
+                const srcG = (texel >>> 8) & 0xff;
+                const srcB = (texel >>> 16) & 0xff;
+                const destOffset = pixelIndex * 4;
+                const __dstA = data[destOffset + 3];
+if (__dstA === 0) {
+    data[destOffset] = srcR;
+    data[destOffset + 1] = srcG;
+    data[destOffset + 2] = srcB;
+    data[destOffset + 3] = finalSrcA;
+} else if (__dstA === 255) {
+    const __srcAlpha = finalSrcA / 255;
+    const __invSrcAlpha = 1 - __srcAlpha;
+    data[destOffset] = Math.round(srcR * __srcAlpha + data[destOffset] * __invSrcAlpha);
+    data[destOffset + 1] = Math.round(srcG * __srcAlpha + data[destOffset + 1] * __invSrcAlpha);
+    data[destOffset + 2] = Math.round(srcB * __srcAlpha + data[destOffset + 2] * __invSrcAlpha);
+    data[destOffset + 3] = Math.round(finalSrcA + __dstA * __invSrcAlpha);
+} else {
+    // Both translucent: Porter-Duff over straight RGBA (see CompositeOperations._sourceOver)
+    const __srcAlpha = finalSrcA / 255;
+    const __invSrcAlpha = 1 - __srcAlpha;
+    const __dstWeight = (__dstA / 255) * __invSrcAlpha;
+    const __outAlpha = __srcAlpha + __dstWeight;
+    data[destOffset] = Math.round((srcR * __srcAlpha + data[destOffset] * __dstWeight) / __outAlpha);
+    data[destOffset + 1] = Math.round((srcG * __srcAlpha + data[destOffset + 1] * __dstWeight) / __outAlpha);
+    data[destOffset + 2] = Math.round((srcB * __srcAlpha + data[destOffset + 2] * __dstWeight) / __outAlpha);
+    data[destOffset + 3] = Math.round(finalSrcA + __dstA * __invSrcAlpha);
+}
+            }
+            texelRow += imageWidth;
+            pixelRow += surfaceWidth;
+        }
+    }
+}
+
+/**
  * CompositeOperations utility class for SWCanvas
  *
  * Centralized implementation of HTML5 Canvas globalCompositeOperation modes.
@@ -25710,6 +25853,24 @@ class Rasterizer {
     // its size, is under this may be under a pixel once its corners are rounded (_fillRectInternal)
     static THIN_FILL_PRECHECK = 1 + 1e-9;
 
+    // The largest magnitude of a coordinate a drawImage copy accepts (_drawsAsCopy): up to it the
+    // per-pixel loop's arithmetic on the coordinates is exact
+    static BLIT_COPY_COORDINATE_LIMIT = 2 ** 30;
+
+    // Test-only oracle switch: when true, every drawImage takes the per-pixel loop, including the
+    // draws BlitOps.copy_Any would copy, so a harness can render a scene both ways and assert the
+    // bytes are identical. Never set in production.
+    static _disableBlitCopy = false;
+
+    // Test-only witness: the number of draws that took the copy (_drawImageAsCopy), so a harness
+    // can tell that a scene exercised it and not only the per-pixel loop.
+    static _blitCopyDraws = 0;
+
+    // The final source alphas of the last globalAlpha a copy drew with (_finalSourceAlphas), and
+    // that globalAlpha. NaN holds no table: no copy draws with a NaN globalAlpha.
+    static _finalAlphas = new Uint8Array(256);
+    static _finalAlphasGlobalAlpha = NaN;
+
     /**
      * Create a Rasterizer
      * @param {Surface} surface - Target surface for rendering
@@ -26511,6 +26672,15 @@ class Rasterizer {
             if (sourceWidth <= 0 || sourceHeight <= 0) return;
         }
 
+        // A step-1 copy takes BlitOps' row loop, byte-identical to the per-pixel
+        // loop below (see _drawsAsCopy).
+        if (
+            this._drawsAsCopy(imageData, sourceX, sourceY, sourceWidth, sourceHeight, destX, destY, destWidth, destHeight)
+        ) {
+            this._drawImageAsCopy(imageData, sourceX, sourceY, sourceWidth, sourceHeight, destX, destY);
+            return;
+        }
+
         // Apply transform to destination rectangle corners
         const transform = this._currentOp.transform;
         const topLeft = transform.transformPoint({ x: destX, y: destY });
@@ -26788,43 +26958,39 @@ srcA = Math.round(__aSum);
                 if (isSourceOver) {
                     // Inline source-over, write in place — byte-identical to
                     // CompositeOperations._sourceOver (finalSrcA is already !== 0 here).
+                    // The translucent arms are the SOURCE_OVER_TRANSLUCENT template
+                    // (build-scripts/templates/base.js), which BlitOps.copy_Any
+                    // expands too.
                     if (finalSrcA === 255) {
                         surfaceData[destOffset] = srcR;
                         surfaceData[destOffset + 1] = srcG;
                         surfaceData[destOffset + 2] = srcB;
                         surfaceData[destOffset + 3] = 255;
                     } else {
-                        const dstA = surfaceData[destOffset + 3];
-                        if (dstA === 0) {
-                            surfaceData[destOffset] = srcR;
-                            surfaceData[destOffset + 1] = srcG;
-                            surfaceData[destOffset + 2] = srcB;
-                            surfaceData[destOffset + 3] = finalSrcA;
-                        } else if (dstA === 255) {
-                            const srcAlpha = finalSrcA / 255;
-                            const invSrcAlpha = 1 - srcAlpha;
-                            surfaceData[destOffset] = Math.round(srcR * srcAlpha + surfaceData[destOffset] * invSrcAlpha);
-                            surfaceData[destOffset + 1] = Math.round(srcG * srcAlpha + surfaceData[destOffset + 1] * invSrcAlpha);
-                            surfaceData[destOffset + 2] = Math.round(srcB * srcAlpha + surfaceData[destOffset + 2] * invSrcAlpha);
-                            surfaceData[destOffset + 3] = Math.round(finalSrcA + dstA * invSrcAlpha);
-                        } else {
-                            // Both translucent: Porter-Duff over straight RGBA (see
-                            // CompositeOperations._sourceOver).
-                            const srcAlpha = finalSrcA / 255;
-                            const invSrcAlpha = 1 - srcAlpha;
-                            const dstWeight = (dstA / 255) * invSrcAlpha;
-                            const outAlpha = srcAlpha + dstWeight;
-                            surfaceData[destOffset] = Math.round(
-                                (srcR * srcAlpha + surfaceData[destOffset] * dstWeight) / outAlpha
-                            );
-                            surfaceData[destOffset + 1] = Math.round(
-                                (srcG * srcAlpha + surfaceData[destOffset + 1] * dstWeight) / outAlpha
-                            );
-                            surfaceData[destOffset + 2] = Math.round(
-                                (srcB * srcAlpha + surfaceData[destOffset + 2] * dstWeight) / outAlpha
-                            );
-                            surfaceData[destOffset + 3] = Math.round(finalSrcA + dstA * invSrcAlpha);
-                        }
+                        const __dstA = surfaceData[destOffset + 3];
+if (__dstA === 0) {
+    surfaceData[destOffset] = srcR;
+    surfaceData[destOffset + 1] = srcG;
+    surfaceData[destOffset + 2] = srcB;
+    surfaceData[destOffset + 3] = finalSrcA;
+} else if (__dstA === 255) {
+    const __srcAlpha = finalSrcA / 255;
+    const __invSrcAlpha = 1 - __srcAlpha;
+    surfaceData[destOffset] = Math.round(srcR * __srcAlpha + surfaceData[destOffset] * __invSrcAlpha);
+    surfaceData[destOffset + 1] = Math.round(srcG * __srcAlpha + surfaceData[destOffset + 1] * __invSrcAlpha);
+    surfaceData[destOffset + 2] = Math.round(srcB * __srcAlpha + surfaceData[destOffset + 2] * __invSrcAlpha);
+    surfaceData[destOffset + 3] = Math.round(finalSrcA + __dstA * __invSrcAlpha);
+} else {
+    // Both translucent: Porter-Duff over straight RGBA (see CompositeOperations._sourceOver)
+    const __srcAlpha = finalSrcA / 255;
+    const __invSrcAlpha = 1 - __srcAlpha;
+    const __dstWeight = (__dstA / 255) * __invSrcAlpha;
+    const __outAlpha = __srcAlpha + __dstWeight;
+    surfaceData[destOffset] = Math.round((srcR * __srcAlpha + surfaceData[destOffset] * __dstWeight) / __outAlpha);
+    surfaceData[destOffset + 1] = Math.round((srcG * __srcAlpha + surfaceData[destOffset + 1] * __dstWeight) / __outAlpha);
+    surfaceData[destOffset + 2] = Math.round((srcB * __srcAlpha + surfaceData[destOffset + 2] * __dstWeight) / __outAlpha);
+    surfaceData[destOffset + 3] = Math.round(finalSrcA + __dstA * __invSrcAlpha);
+}
                     }
                 } else {
                     // Non-source-over: general path (unchanged)
@@ -26850,6 +27016,138 @@ srcA = Math.round(__aSum);
                 }
             }
         }
+    }
+
+    /**
+     * Whether a drawImage, its rects final (normalised and clipped to the image), is a COPY: each
+     * device pixel it paints takes one texel at a fixed integer offset and composites it
+     * source-over, with no per-pixel clip test. _drawImageAsCopy then paints exactly the bytes the
+     * per-pixel loop of _drawImageInternal does:
+     *  - source-over and no clip mask (a clip rect only clamps the extent);
+     *  - the CTM a pure translation (a = d = 1, b = c = 0), the rects the same size and every
+     *    coordinate, the translation's included, an integer: the per-pixel loop then takes the
+     *    nearest texel (imageResamples is false), and the pixel centre it tests and samples,
+     *    x + 0.5 - e, sits half a texel inside one texel;
+     *  - every coordinate at most BLIT_COPY_COORDINATE_LIMIT (2^30) in magnitude: the loop's sums
+     *    of coordinates, a translation, a size (at most 16384) and the half pixel are then
+     *    multiples of 0.5 below 2^33, exact in a double, so its containment test admits device
+     *    columns [destX + e, destX + e + sourceWidth) and its floor samples texel
+     *    sourceX + x - (destX + e), and the same down the rows;
+     *  - the image data readable 32 bits at a time (its byteOffset a multiple of 4);
+     *  - globalAlpha a finite number in [0, 1], so the table of final source alphas
+     *    (_finalSourceAlphas) holds the integers the per-pixel loop computes.
+     * Rasterizer._disableBlitCopy turns the copy off.
+     * @returns {boolean}
+     * @private
+     */
+    _drawsAsCopy(imageData, sourceX, sourceY, sourceWidth, sourceHeight, destX, destY, destWidth, destHeight) {
+        if (Rasterizer._disableBlitCopy) return false;
+        const op = this._currentOp;
+        const t = op.transform;
+        const globalAlpha = op.globalAlpha;
+        const limit = Rasterizer.BLIT_COPY_COORDINATE_LIMIT;
+        return (
+            op.composite === 'source-over' &&
+            !op.clipMask &&
+            t.a === 1 &&
+            t.b === 0 &&
+            t.c === 0 &&
+            t.d === 1 &&
+            sourceWidth === destWidth &&
+            sourceHeight === destHeight &&
+            Number.isInteger(t.e) &&
+            Number.isInteger(t.f) &&
+            Number.isInteger(sourceX) &&
+            Number.isInteger(sourceY) &&
+            Number.isInteger(sourceWidth) &&
+            Number.isInteger(sourceHeight) &&
+            Number.isInteger(destX) &&
+            Number.isInteger(destY) &&
+            Math.abs(t.e) <= limit &&
+            Math.abs(t.f) <= limit &&
+            Math.abs(sourceX) <= limit &&
+            Math.abs(sourceY) <= limit &&
+            Math.abs(destX) <= limit &&
+            Math.abs(destY) <= limit &&
+            imageData.data.byteOffset % 4 === 0 &&
+            Number.isFinite(globalAlpha) &&
+            globalAlpha >= 0 &&
+            globalAlpha <= 1
+        );
+    }
+
+    /**
+     * Paint a drawImage that _drawsAsCopy admits through BlitOps.copy_Any. The pixels painted are
+     * the per-pixel loop's: the columns its containment test admits, [originX, originX + width),
+     * clamped to the surface (its minX/maxX) and to the clip rect, and likewise the rows; each
+     * takes the texel at its own offset from the origin, from the source rect's top-left texel.
+     * @param {Object} imageData - The RGBA image (ImageProcessor.validateAndConvert)
+     * @param {number} sourceX - Source rect's left texel column
+     * @param {number} sourceY - Source rect's top texel row
+     * @param {number} width - Width of both rects
+     * @param {number} height - Height of both rects
+     * @param {number} destX - Destination rect's left edge, before the translation
+     * @param {number} destY - Destination rect's top edge, before the translation
+     * @private
+     */
+    _drawImageAsCopy(imageData, sourceX, sourceY, width, height, destX, destY) {
+        Rasterizer._blitCopyDraws++;
+        const op = this._currentOp;
+        const surface = this._surface;
+        // The device pixel the source rect's top-left texel lands on
+        const originX = destX + op.transform.e;
+        const originY = destY + op.transform.f;
+        let x0 = originX > 0 ? originX : 0;
+        let y0 = originY > 0 ? originY : 0;
+        let x1 = originX + width < surface.width ? originX + width : surface.width;
+        let y1 = originY + height < surface.height ? originY + height : surface.height;
+        const clipRect = op.clipRect;
+        if (clipRect) {
+            if (clipRect.x0 > x0) x0 = clipRect.x0;
+            if (clipRect.y0 > y0) y0 = clipRect.y0;
+            if (clipRect.x1 < x1) x1 = clipRect.x1;
+            if (clipRect.y1 < y1) y1 = clipRect.y1;
+        }
+        if (x0 >= x1 || y0 >= y1) return;
+
+        const data = imageData.data;
+        BlitOps.copy_Any(
+            new Uint32Array(data.buffer, data.byteOffset, data.length >> 2),
+            imageData.width,
+            surface.data,
+            surface.data32,
+            surface.width,
+            surface.height,
+            x0,
+            y0,
+            x1,
+            y1,
+            sourceX + (x0 - originX),
+            sourceY + (y0 - originY),
+            Rasterizer._finalSourceAlphas(op.globalAlpha)
+        );
+    }
+
+    /**
+     * The final source alpha drawImage composites for each texel alpha a at a globalAlpha:
+     * Math.round(((a / 255) * globalAlpha) * 255), the per-pixel loop's own expression, so a lookup
+     * gives its value. Built when the globalAlpha differs from the last copy's and kept, so the
+     * draws of a frame, nearly all at one globalAlpha, share one table. globalAlpha is a finite
+     * number in [0, 1] (_drawsAsCopy), so every entry is an integer in [0, 255].
+     * @param {number} globalAlpha - The draw's globalAlpha
+     * @returns {Uint8Array} 256 final source alphas, indexed by texel alpha
+     * @private
+     */
+    static _finalSourceAlphas(globalAlpha) {
+        const table = Rasterizer._finalAlphas;
+        if (globalAlpha !== Rasterizer._finalAlphasGlobalAlpha) {
+            for (let a = 0; a < 256; a++) {
+                const effectiveAlpha = (a / 255) * globalAlpha;
+                table[a] = Math.round(effectiveAlpha * 255);
+            }
+            Rasterizer._finalAlphasGlobalAlpha = globalAlpha;
+        }
+        return table;
     }
 }
 

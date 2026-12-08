@@ -23,7 +23,7 @@
 // Class and constant names that are globals after build concatenation: each is declared in one file
 // and used from others, so no file reads its own declaration
 const EXPORTED_GLOBALS =
-    'Context2D|Surface|Transform2D|SWPath2D|Color|ClipMask|SourceMask|StateStack|Rasterizer|Point|Rectangle|BitBuffer|BoundsTracker|CompositeOperations|ImageProcessor|Validators|SpanOps|QuadScanOps|Triangle3DOps|DepthBuffer|Texture3D|RectOpsAA|RectOpsRot|CircleOps|StadiumOps|ArcOps|LineOps|RoundedRectOpsAA|RoundedRectOpsRot|RoundedRectUtils|PolygonFiller|PathFlattener|StrokeGenerator|Gradient|LinearGradient|RadialGradient|ConicGradient|Pattern|ColorParser|ShadowBuffer|BoxBlur|ShadowPipeline|BitmapEncoder|BitmapEncodingOptions|PngEncoder|PngEncodingOptions|CanvasCompatibleContext2D|SWCanvasElement|SWCanvasConstants|IS_DEBUG|assertDebug|debugLog|debugWarn|FLOAT_EPSILON|TRANSFORM_EPSILON|TAU|HALF_PI|THREE_HALF_PI|QUARTER_PI|DEG_TO_RAD|FILL_EPSILON|STROKE_1PX_TOLERANCE|QUADRANT_TRIG_EPSILON|ANGLE_TOLERANCE|ARC_FULLCIRCLE_TOLERANCE|MIN_EDGE_LENGTH|MIN_EDGE_LENGTH_SQUARED|PATH_FLATTENING_TOLERANCE|SEGMENT_COUNT_EPSILON|THIN_LINE_THRESHOLD|DEFAULT_MITER_LIMIT';
+    'Context2D|Surface|Transform2D|SWPath2D|Color|ClipMask|SourceMask|StateStack|Rasterizer|Point|Rectangle|BitBuffer|BoundsTracker|CompositeOperations|ImageProcessor|Validators|SpanOps|BlitOps|QuadScanOps|Triangle3DOps|DepthBuffer|Texture3D|RectOpsAA|RectOpsRot|CircleOps|StadiumOps|ArcOps|LineOps|RoundedRectOpsAA|RoundedRectOpsRot|RoundedRectUtils|PolygonFiller|PathFlattener|StrokeGenerator|Gradient|LinearGradient|RadialGradient|ConicGradient|Pattern|ColorParser|ShadowBuffer|BoxBlur|ShadowPipeline|BitmapEncoder|BitmapEncodingOptions|PngEncoder|PngEncodingOptions|CanvasCompatibleContext2D|SWCanvasElement|SWCanvasConstants|IS_DEBUG|assertDebug|debugLog|debugWarn|FLOAT_EPSILON|TRANSFORM_EPSILON|TAU|HALF_PI|THREE_HALF_PI|QUARTER_PI|DEG_TO_RAD|FILL_EPSILON|STROKE_1PX_TOLERANCE|QUADRANT_TRIG_EPSILON|ANGLE_TOLERANCE|ARC_FULLCIRCLE_TOLERANCE|MIN_EDGE_LENGTH|MIN_EDGE_LENGTH_SQUARED|PATH_FLATTENING_TOLERANCE|SEGMENT_COUNT_EPSILON|THIN_LINE_THRESHOLD|DEFAULT_MITER_LIMIT';
 
 module.exports = {
     parserOptions: {
@@ -88,6 +88,7 @@ module.exports = {
 
         // Renderers (src/renderers/)
         SpanOps: 'readonly',
+        BlitOps: 'readonly',
         QuadScanOps: 'readonly',
         RectOpsAA: 'readonly',
         RectOpsRot: 'readonly',
@@ -251,8 +252,9 @@ module.exports = {
                     args: 'none',
                     ignoreRestSiblings: true,
                     // Ignore variables commonly used in preprocessor markers
-                    // Includes: data buffers, pixel coordinates, colors, clipping, arc parameters, octant points
-                    varsIgnorePattern: '^(_|data|data32|pixelIndex|packedColor|pos|r|g|b|alpha|invAlpha|effectiveAlpha|clipBuffer|startCos|startSin|endCos|endSin|isLargeArc|px|py|screenX|screenY|width|height|dx|dy|bx|by|adjCX|adjCY|pAx|pAy|pBx|pBy|pCx|pCy|pDx|pDy|pEx|pEy|pFx|pFy|pGx|pGy|pHx|pHy|strokeInvAlpha|strokePacked|strokeEffectiveAlpha|SpanOps|QuadScanOps|Triangle3DOps|DepthBuffer|Texture3D|RectOpsAA|RectOpsRot|CircleOps|StadiumOps|ArcOps|LineOps|RoundedRectOpsAA|RoundedRectOpsRot|RoundedRectUtils|PolygonFiller|PathFlattener|StrokeGenerator)$'
+                    // Includes: data buffers, pixel coordinates, colors, clipping, arc parameters, octant points,
+                    // and the source colour and byte offset BlitOps hands SOURCE_OVER_TRANSLUCENT
+                    varsIgnorePattern: '^(_|data|data32|pixelIndex|packedColor|pos|r|g|b|alpha|invAlpha|effectiveAlpha|clipBuffer|startCos|startSin|endCos|endSin|isLargeArc|px|py|screenX|screenY|width|height|dx|dy|bx|by|adjCX|adjCY|pAx|pAy|pBx|pBy|pCx|pCy|pDx|pDy|pEx|pEy|pFx|pFy|pGx|pGy|pHx|pHy|strokeInvAlpha|strokePacked|strokeEffectiveAlpha|srcR|srcG|srcB|destOffset|SpanOps|BlitOps|QuadScanOps|Triangle3DOps|DepthBuffer|Texture3D|RectOpsAA|RectOpsRot|CircleOps|StadiumOps|ArcOps|LineOps|RoundedRectOpsAA|RoundedRectOpsRot|RoundedRectUtils|PolygonFiller|PathFlattener|StrokeGenerator)$'
                 }],
                 // PolygonFiller uses intentional while(true) loops for scanline processing
                 'no-constant-condition': 'off',

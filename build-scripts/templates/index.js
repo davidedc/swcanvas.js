@@ -2,7 +2,7 @@
  * Template Registry - Aggregates all template levels
  *
  * Template Hierarchy:
- *   Level 0 (Base):     BLEND_ALPHA, SET_OPAQUE
+ *   Level 0 (Base):     BLEND_ALPHA, SET_OPAQUE, SOURCE_OVER_TRANSLUCENT
  *   Level 1 (Clipped):  *_CLIPPED → chains to Level 0
  *   Level 2 (Arc):      *_ARC_FAST_CLIPPED → chains to Level 1
  * Image sampling (no chaining): FILTER_BILINEAR

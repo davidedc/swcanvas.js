@@ -67,6 +67,7 @@ src/io/             → File format encoders
 
 src/renderers/      → Shape-Specific Direct Renderers (static utility classes)
   SpanOps.js        → Horizontal span fill utilities (shared by shape renderers)
+  BlitOps.js        → drawImage's step-1 copy: texels copied at an integer offset, a 32-bit row loop
   QuadScanOps.js    → Quadrilateral scanline DDA for thick lines and rotated fills
   RectOpsAA.js      → Axis-aligned rectangle direct rendering (fill, stroke)
   RectOpsRot.js     → Rotated rectangle direct rendering (fill, stroke)
@@ -729,11 +730,14 @@ Context2D                              # Orchestration and state management
 
 Plain fills (`fillRect`, `fillRoundRect`, `fillStadium`) always take the generic path pipeline.
 
+`drawImage` has one per-pixel loop (`Rasterizer._drawImageInternal`: the inverse map, the containment test at the pixel centre, nearest or bilinear sampling, the source-over arms) and one copy beside it. A draw that is a plain copy (source-over, no clip mask, the CTM a pure integer translation, source and destination rects of one size at integer coordinates, a `globalAlpha` that is a number in [0, 1]: `Rasterizer._drawsAsCopy`) takes `BlitOps.copy_Any`, which reads each texel as one 32-bit word at a fixed offset and writes the bytes the loop writes: a final alpha of 0 leaves the pixel, 255 writes the texel whole, and anything else expands the same `SOURCE_OVER_TRANSLUCENT` template the loop expands. Rows run top to bottom and pixels left to right, one at a time, so a canvas drawn onto itself reads what the loop would. Every back-buffer blit, glyph stamp and shadow-scratch blit is such a copy.
+
 ### Static Utility Classes
 
 | Class | Purpose |
 |-------|---------|
 | **SpanOps** | Shared horizontal span filling (foundation for all shape renderers) |
+| **BlitOps** | drawImage's step-1 copy (`copy_Any`), byte-identical to its per-pixel loop |
 | **QuadScanOps** | Quadrilateral scanline fill (used by LineOps, RectOpsRot) |
 | **RectOpsAA** | Axis-aligned rectangle fill and stroke |
 | **RectOpsRot** | Rotated rectangle fill and stroke |
@@ -814,6 +818,7 @@ cat src/renderers/ArcOps.js >> dist/swcanvas.js
 cat src/renderers/LineOps.js >> dist/swcanvas.js
 cat src/renderers/RoundedRectOpsRot.js >> dist/swcanvas.js
 cat src/renderers/RoundedRectOpsAA.js >> dist/swcanvas.js
+cat src/renderers/BlitOps.js >> dist/swcanvas.js
 ```
 
 ## Clip State: An Optional Immutable Mask AND a Rect
@@ -848,6 +853,7 @@ SWCanvas enforces that every pixel write path checks clipping **EXACTLY ONCE**. 
 |-------|------------------------|----------------------|-----------------|
 | **Inline Markers** | NONE - caller must check | NONE - caller must check | `BLEND_ALPHA`, `SET_OPAQUE` |
 | **SpanOps** | YES - primary checkpoint | NONE - caller must clamp | `fill_Opaq()`, `fillUnderMask_Opaq()`, `fill_Alpha()` |
+| **BlitOps** | NONE - takes no mask: a draw under a clip mask keeps drawImage's per-pixel loop | NONE - the caller clamps the extent to the surface and the clip rect | `copy_Any()` |
 | **Shape *Ops** | Delegate OR inline (never both) | YES - clamp before SpanOps | See method `@param` annotations |
 
 ### The Two Rendering Paths
@@ -936,7 +942,7 @@ The preprocessor supports **nested/chained templates** - templates can reference
 
 **Template Hierarchy:**
 ```
-Level 0 (Base):     SET_OPAQUE, BLEND_ALPHA
+Level 0 (Base):     SET_OPAQUE, BLEND_ALPHA, SOURCE_OVER_TRANSLUCENT
 Level 1 (Clipped):  SET_OPAQUE_CLIPPED → SET_OPAQUE
                     BLEND_ALPHA_CLIPPED → BLEND_ALPHA
 Level 2 (Arc):      SET_OPAQUE_ARC_FAST_CLIPPED → SET_OPAQUE_CLIPPED
@@ -962,6 +968,7 @@ Arguments can be expressions (e.g., `pos * 4`, `idx/4`). Templates can contain n
 |----------|------------|---------|
 | `BLEND_ALPHA` | `data, pixelIndex, r, g, b, alpha, invAlpha` | Porter-Duff source-over blending |
 | `SET_OPAQUE` | `data32, pixelIndex, packedColor` | Direct 32-bit pixel write |
+| `SOURCE_OVER_TRANSLUCENT` | `data, offset, srcR, srcG, srcB, finalSrcA` | drawImage's source-over of a pixel whose final alpha is strictly between 0 and 255 (transparent, opaque and translucent destination), expanded by its per-pixel loop and by `BlitOps.copy_Any`, so the two give the same bytes |
 | `BLEND_ALPHA_CLIPPED` | `data, pixelIndex, r, g, b, alpha, invAlpha, clipBuffer` | Alpha blending with inline clipping |
 | `SET_OPAQUE_CLIPPED` | `data32, pixelIndex, packedColor, clipBuffer` | Opaque write with inline clipping |
 | `SET_OPAQUE_ARC_FAST_CLIPPED` | `data32, packedColor, clipBuffer, dx, dy, startCos, startSin, endCos, endSin, isLargeArc, px, py, width, height` | Opaque write with cross-product angle check + bounds + clipping for arcs |

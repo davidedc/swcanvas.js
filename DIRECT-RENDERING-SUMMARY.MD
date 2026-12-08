@@ -333,7 +333,7 @@ independently (so e.g. a gradient fill + solid stroke yields a generic fill and 
 | `strokeLine` | NONE — any CTM incl. shear (width via geometric-mean uniformScale) | Color, source-over, lineCap 'butt', `_noShadow` | non-Color · composite · round/square cap · shadow | generic via external `SWPath2D` (honours cap/dash; HTML5 anisotropic width under non-uniform CTM); alpha/CTM/clip never gate |
 | `fillText` | direct atlas blit iff `b=c=0, a=d=dpr`, integer e/f; else intermediate buffer + `drawImage` | none (no composite/shadow/alpha/clip gate — both arms honour them via `drawImage`) | `maxWidth` → throw · gradient/pattern → ⚠ silent BLACK substitution (console.warn) | both arms mark path-based |
 | `strokeText` | — | — | ALWAYS throws | — |
-| `drawImage` | no direct path at all | — | always generic | rasterizer (internal source-over/opaque/1:1-scale micro-arms, same renderer). SAMPLING is its own two-arm dispatch: NEAREST-NEIGHBOR iff the draw does not resample — axis-aligned AND effective sample step = 1 (per-device-pixel source step `invA*xScale`/`invD*yScale`, where CTM scale and src/dst rect ratio COMPOSE) — else BILINEAR; `imageSmoothingEnabled=false` (per HTML5: boolean-coerced, save/restored, both API layers) forces NN for every draw. Both arms sample at the pixel centre (`Rasterizer.centreTranslation`), and the bilinear taps clamp to the image (HTML5 filtering rule) — the same decision (`Rasterizer.imageResamples`) and filter (the `FILTER_BILINEAR` inline template, expanded into the pixel loop) as pattern paint |
+| `drawImage` | the copy (`Rasterizer._drawsAsCopy` → `BlitOps.copy_Any`, §9 entry 37): a pure integer translation, every coordinate at most 2^30 | source-over, no clip mask (a clip rect clamps the extent), source and destination rects of one size at integer coordinates, image data 4-byte aligned, `globalAlpha` a number in [0, 1] | any other draw | the rasterizer's per-pixel loop (internal source-over/opaque micro-arms; its translucent arms are the `SOURCE_OVER_TRANSLUCENT` template the copy expands too, so the two give the same bytes). SAMPLING is its own two-arm dispatch: NEAREST-NEIGHBOR iff the draw does not resample — axis-aligned AND effective sample step = 1 (per-device-pixel source step `invA*xScale`/`invD*yScale`, where CTM scale and src/dst rect ratio COMPOSE) — else BILINEAR; `imageSmoothingEnabled=false` (per HTML5: boolean-coerced, save/restored, both API layers) forces NN for every draw. Both arms sample at the pixel centre (`Rasterizer.centreTranslation`), and the bilinear taps clamp to the image (HTML5 filtering rule) — the same decision (`Rasterizer.imageResamples`) and filter (the `FILTER_BILINEAR` inline template, expanded into the pixel loop) as pattern paint |
 
 Clip state is NOT a dispatch condition anywhere. With no clip, the renderers do raw fills. A
 clip rect means clamped extents where the rect is wired. `fillStrokeRect`, all `*_Rot_*` arms,
@@ -1379,6 +1379,35 @@ current consumers:
      at dpr 1 (11.6 → 8.25 ms a frame) and 0.61× at dpr 2 (35.0 → 21.35 ms). Unclipped opaque fills
      whose code shape moved (circle, rect, rounded rect and its corners, affine rect: 35
      configurations) are at parity, 0.999× overall.
+37. **DONE (2026-12-08): a `drawImage` that is a copy runs a 32-bit row loop.** Asked for by
+   Fizzygum, whose every back-buffer blit, glyph stamp and shadow-scratch blit is a same-size
+   draw at an integer offset: each paid the per-pixel loop's inverse map, containment test and
+   nearest sample, four byte reads and four byte writes a pixel.
+   - The dispatch: `Rasterizer._drawsAsCopy` — source-over, no clip mask, the CTM a pure integer
+     translation, source and destination rects of one size at integer coordinates (each at most
+     2^30, where the loop's sums stay exact), the image data 4-byte aligned, `globalAlpha` a
+     number in [0, 1] — sends the draw to `_drawImageAsCopy`, which clamps the extent to the
+     surface and the clip rect and calls `BlitOps.copy_Any`.
+   - The copy reads each texel as one 32-bit word and takes its final alpha from a 256-entry
+     table built per `globalAlpha` (`_finalSourceAlphas`: the loop's own
+     `Math.round((a / 255) * globalAlpha * 255)`). 0 leaves the pixel, 255 writes the texel
+     whole, anything else expands `SOURCE_OVER_TRANSLUCENT` — the template the per-pixel loop's
+     translucent arms became, so the two cannot drift. Rows run top to bottom and pixels left to
+     right, one at a time: a canvas drawn onto itself reads what the loop would.
+   - Identical by construction, and checked: `tests/core/104`, and an old-vs-new harness of
+     seeded scenes (every alpha class, the 3-, 5- and 9-argument forms, source rects reaching
+     outside the image, self-draws, near misses a fraction or a scale away from a copy; under no
+     clip, a clip rect and a clip mask; with shadows and other composites) reads the same pixels
+     over 20,000 scenes and catches each of three planted defects. `Rasterizer._disableBlitCopy`
+     turns the copy off.
+   - A copy takes 0.24–0.27× the time (benchmark-session, both orders; a 1:1 sub-rect blit
+     S 27.1 → 7.4 ms, M 135.7 → 32.6, XL 1900 → 469). The per-pixel loop is unchanged (its
+     minified code is the old one's, up to names): measured alone, the nearest-neighbour upscale
+     is at 0.995–1.001× in both orders. In a session where the blits run first it reads
+     1.06–1.09× (and the bilinear arms 1.00–1.03×), because the blits no longer warm the loop
+     there; a fresh-process timing of the same draws, with or without copies before them, reads
+     1.00×, and a rotated bilinear draw after copies 0.96× — the copies no longer share its type
+     feedback.
 
 ---
 
@@ -1387,6 +1416,7 @@ current consumers:
 | File                               | Purpose                                           |
 |------------------------------------|---------------------------------------------------|
 | src/renderers/SpanOps.js           | Shared horizontal span utilities                  |
+| src/renderers/BlitOps.js           | drawImage's step-1 copy (called by Rasterizer)    |
 | src/renderers/QuadScanOps.js       | Quadrilateral scanline fill (used by LineOps, RectOpsRot) |
 | src/renderers/RectOpsRot.js        | Rotated rectangle renderings (called by Context2D)|
 | src/renderers/RectOpsAA.js         | Axis-aligned rectangle renderings                 |

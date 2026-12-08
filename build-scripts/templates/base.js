@@ -40,6 +40,53 @@ if (__outA > 0) {
     },
 
     /**
+     * drawImage's source-over of one translucent source pixel onto one surface pixel, written in place:
+     * a transparent destination takes the source as it is, an opaque one blends with the source's
+     * weight, and between both, Porter-Duff over straight RGBA (see CompositeOperations._sourceOver).
+     * The per-pixel drawImage loop (Rasterizer._drawImageInternal) and the step-1 copy
+     * (BlitOps.copy_Any) both expand it, so the two give the same bytes. The caller handles a final
+     * source alpha of 0 (nothing drawn) and 255 (the source written whole) before it.
+     *
+     * Every argument is a simple variable (each is read several times). No outer {} block: the
+     * template's own __-prefixed constants live in the caller's block, so it is expanded at most
+     * once per block.
+     *
+     * @param {Uint8Array|Uint8ClampedArray} data - 8-bit view of surface pixel data
+     * @param {number} offset - Byte offset of the pixel (4 * its linear index)
+     * @param {number} srcR - Source red (0-255)
+     * @param {number} srcG - Source green (0-255)
+     * @param {number} srcB - Source blue (0-255)
+     * @param {number} finalSrcA - Source alpha after globalAlpha, an integer in (0, 255)
+     */
+    'SOURCE_OVER_TRANSLUCENT': {
+        params: ['data', 'offset', 'srcR', 'srcG', 'srcB', 'finalSrcA'],
+        code: `const __dstA = {{data}}[{{offset}} + 3];
+if (__dstA === 0) {
+    {{data}}[{{offset}}] = {{srcR}};
+    {{data}}[{{offset}} + 1] = {{srcG}};
+    {{data}}[{{offset}} + 2] = {{srcB}};
+    {{data}}[{{offset}} + 3] = {{finalSrcA}};
+} else if (__dstA === 255) {
+    const __srcAlpha = {{finalSrcA}} / 255;
+    const __invSrcAlpha = 1 - __srcAlpha;
+    {{data}}[{{offset}}] = Math.round({{srcR}} * __srcAlpha + {{data}}[{{offset}}] * __invSrcAlpha);
+    {{data}}[{{offset}} + 1] = Math.round({{srcG}} * __srcAlpha + {{data}}[{{offset}} + 1] * __invSrcAlpha);
+    {{data}}[{{offset}} + 2] = Math.round({{srcB}} * __srcAlpha + {{data}}[{{offset}} + 2] * __invSrcAlpha);
+    {{data}}[{{offset}} + 3] = Math.round({{finalSrcA}} + __dstA * __invSrcAlpha);
+} else {
+    // Both translucent: Porter-Duff over straight RGBA (see CompositeOperations._sourceOver)
+    const __srcAlpha = {{finalSrcA}} / 255;
+    const __invSrcAlpha = 1 - __srcAlpha;
+    const __dstWeight = (__dstA / 255) * __invSrcAlpha;
+    const __outAlpha = __srcAlpha + __dstWeight;
+    {{data}}[{{offset}}] = Math.round(({{srcR}} * __srcAlpha + {{data}}[{{offset}}] * __dstWeight) / __outAlpha);
+    {{data}}[{{offset}} + 1] = Math.round(({{srcG}} * __srcAlpha + {{data}}[{{offset}} + 1] * __dstWeight) / __outAlpha);
+    {{data}}[{{offset}} + 2] = Math.round(({{srcB}} * __srcAlpha + {{data}}[{{offset}} + 2] * __dstWeight) / __outAlpha);
+    {{data}}[{{offset}} + 3] = Math.round({{finalSrcA}} + __dstA * __invSrcAlpha);
+}`
+    },
+
+    /**
      * Direct 32-bit opaque pixel write.
      *
      * @param {Uint32Array} data32 - 32-bit view of surface pixel data

@@ -23,6 +23,7 @@ PREPROCESSED_FILES=(
     "src/renderers/RoundedRectOpsRot.js"
     "src/renderers/QuadScanOps.js"
     "src/renderers/RectOpsAA.js"
+    "src/renderers/BlitOps.js"
     "src/paint/Pattern.js"
     "src/core/Rasterizer.js"
 )
@@ -210,6 +211,9 @@ echo "" >> dist/swcanvas.js
 cat "$(get_src src/renderers/RoundedRectOpsRot.js)" >> dist/swcanvas.js
 echo "" >> dist/swcanvas.js
 cat "$(get_src src/renderers/RoundedRectOpsAA.js)" >> dist/swcanvas.js
+echo "" >> dist/swcanvas.js
+# Image copy operations (drawImage's step-1 copy)
+cat "$(get_src src/renderers/BlitOps.js)" >> dist/swcanvas.js
 echo "" >> dist/swcanvas.js
 
 # Phase 2: Core Service classes (depend on foundation)

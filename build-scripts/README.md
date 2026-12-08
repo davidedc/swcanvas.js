@@ -19,7 +19,7 @@ The preprocessor expands inline markers at build time for performance-critical p
 Templates can reference other templates. The preprocessor performs multi-pass expansion (max 10 passes):
 
 ```
-Level 0 (Base):     SET_OPAQUE, BLEND_ALPHA
+Level 0 (Base):     SET_OPAQUE, BLEND_ALPHA, SOURCE_OVER_TRANSLUCENT
 Level 1 (Clipped):  *_CLIPPED → references Level 0
 Level 2 (Arc):      *_ARC_FAST_CLIPPED → references Level 1
 Image sampling:     FILTER_BILINEAR (no chaining)
@@ -33,6 +33,10 @@ Templates live in `templates/` (`base.js`, `clipped.js`, `arc.js`, `sampling.js`
 **Standard Templates** (caller must check clipping BEFORE):
 - `/*@inline:SET_OPAQUE(data32, pixelIndex, packedColor)*/`
 - `/*@inline:BLEND_ALPHA(data, pixelIndex, r, g, b, alpha, invAlpha)*/`
+- `/*@inline:SOURCE_OVER_TRANSLUCENT(data, offset, srcR, srcG, srcB, finalSrcA)*/`
+  - drawImage's source-over of a source pixel whose final alpha is strictly between 0 and 255, written in place
+    (its three destination arms: transparent, opaque, translucent). Expanded by drawImage's per-pixel loop
+    (`Rasterizer._drawImageInternal`) and by its step-1 copy (`BlitOps.copy_Any`), so the two give the same bytes.
 
 **Clipped Templates** (include clipping check, for per-pixel loops):
 - `/*@inline:SET_OPAQUE_CLIPPED(...)*/` - chains to SET_OPAQUE

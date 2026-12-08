@@ -13,7 +13,7 @@
  * prevents infinite loops from circular references.
  *
  * Template Hierarchy:
- *   Level 0 (Base):     SET_OPAQUE, BLEND_ALPHA
+ *   Level 0 (Base):     SET_OPAQUE, BLEND_ALPHA, SOURCE_OVER_TRANSLUCENT
  *   Level 1 (Clipped):  *_CLIPPED → references Level 0
  *   Level 2 (Arc):      *_ARC_FAST_CLIPPED → references Level 1
  *   Image sampling:     FILTER_BILINEAR (no chaining; reads texels, writes no pixel)
