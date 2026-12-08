@@ -25871,6 +25871,20 @@ class Rasterizer {
     static _finalAlphas = new Uint8Array(256);
     static _finalAlphasGlobalAlpha = NaN;
 
+    // Test-only oracle switch: when true, a solid source-in fill of the whole surface takes the
+    // per-pixel loop of _fillFullCoverCanvasWide, not the table of _fillSolidSourceIn, so a harness
+    // can render a scene both ways and assert the bytes are identical. Never set in production.
+    static _disableSolidSourceInFill = false;
+
+    // Test-only witness: the number of fills that took the table (_fillSolidSourceIn), so a harness
+    // can tell that a scene exercised it and not only the per-pixel loop.
+    static _solidSourceInFills = 0;
+
+    // The pixel a solid source-in fill leaves for each destination alpha (_sourceInPixels), and the
+    // source r, g, b, a it was built for. NaN holds no table: NaN equals nothing.
+    static _sourceInTable = new Uint32Array(256);
+    static _sourceInTableColor = new Float64Array([NaN, NaN, NaN, NaN]);
+
     /**
      * Create a Rasterizer
      * @param {Surface} surface - Target surface for rendering
@@ -26195,7 +26209,10 @@ class Rasterizer {
      * when the source covers every pixel — see _fillRectInternal). Iterates the whole
      * surface in the same [0..H-1]×[0..W-1] order as _performCanvasWideCompositing,
      * evaluating the paint and blending each pixel, but with no SourceMask build and
-     * no per-pixel getPixel/Sa branch (Sa is 1 everywhere by construction).
+     * no per-pixel getPixel/Sa branch (Sa is 1 everywhere by construction). A solid
+     * colour under source-in, at a globalAlpha that is a number in [0, 1], is one source
+     * at every pixel: it takes _fillSolidSourceIn, which evaluates the paint once and
+     * writes each pixel from a table of blendPixel's results, the loop's bytes.
      * @param {Color|Array} color - Fill color param from fillRect (array overrides fillStyle)
      * @private
      */
@@ -26212,6 +26229,20 @@ class Rasterizer {
         const paintSource = Array.isArray(color)
             ? new Color(color[0], color[1], color[2], color[3])
             : (op.fillStyle || new Color(0, 0, 0, 255));
+        // _evaluatePaintSource answers a Color with color.withGlobalAlpha(globalAlpha) at
+        // every pixel; a globalAlpha outside [0, 1], or not a number, keeps the loop below,
+        // whatever it does with it
+        if (
+            !Rasterizer._disableSolidSourceInFill &&
+            paintSource instanceof Color &&
+            composite === 'source-in' &&
+            Number.isFinite(globalAlpha) &&
+            globalAlpha >= 0 &&
+            globalAlpha <= 1
+        ) {
+            this._fillSolidSourceIn(paintSource.withGlobalAlpha(globalAlpha));
+            return;
+        }
         const width = surface.width;
         const height = surface.height;
         const data = surface.data;
@@ -26234,6 +26265,72 @@ class Rasterizer {
                 data[offset + 3] = result.a;
             }
         }
+    }
+
+    /**
+     * A full-cover fill of a solid colour under source-in (_fillFullCoverCanvasWide). The source
+     * is src at every pixel, so blendPixel's result at a pixel is a function of that pixel's alpha
+     * alone: each pixel takes its entry in the table of those 256 results (_sourceInPixels). A
+     * pixel's result depends on no other pixel, so the order of the writes is free.
+     * @param {Color} src - The fill colour with the op's globalAlpha applied: what
+     *     _evaluatePaintSource answers for it at every pixel
+     * @private
+     */
+    _fillSolidSourceIn(src) {
+        Rasterizer._solidSourceInFills++;
+        const table = Rasterizer._sourceInPixels(src.r, src.g, src.b, src.a);
+        const surface = this._surface;
+        const data32 = surface.data32;
+        const pixelCount = surface.width * surface.height;
+        for (let i = 0; i < pixelCount; i++) {
+            data32[i] = table[data32[i] >>> 24];
+        }
+    }
+
+    /**
+     * The pixel CompositeOperations.blendPixel('source-in', srcR, srcG, srcB, srcA, ...) leaves for
+     * each destination alpha dstA, packed as Surface.data32 holds a pixel (R the low byte, A the
+     * high one). blendPixel's decisions, in its order: a transparent source, then a transparent
+     * destination, leave transparent black (0); else the alpha is Math.round(srcA * (dstA / 255)),
+     * where 0 leaves transparent black and any other the source's colour at that alpha, each
+     * channel through blendPixel's closing clamp. The destination's colour plays no part. Built
+     * when the source differs from the last fill's and kept, so the fills of a frame, nearly all
+     * in a few text colours, share one table.
+     * @param {number} srcR - Source red, as blendPixel receives it
+     * @param {number} srcG - Source green
+     * @param {number} srcB - Source blue
+     * @param {number} srcA - Source alpha
+     * @returns {Uint32Array} 256 packed pixels, indexed by destination alpha
+     * @private
+     */
+    static _sourceInPixels(srcR, srcG, srcB, srcA) {
+        const table = Rasterizer._sourceInTable;
+        const color = Rasterizer._sourceInTableColor;
+        if (color[0] === srcR && color[1] === srcG && color[2] === srcB && color[3] === srcA) {
+            return table;
+        }
+        if (srcA === 0) {
+            table.fill(0);
+        } else {
+            const r = Math.max(0, Math.min(255, Math.round(srcR)));
+            const g = Math.max(0, Math.min(255, Math.round(srcG)));
+            const b = Math.max(0, Math.min(255, Math.round(srcB)));
+            table[0] = 0;
+            for (let dstA = 1; dstA < 256; dstA++) {
+                const resultA = Math.round(srcA * (dstA / 255));
+                if (resultA === 0) {
+                    table[dstA] = 0;
+                } else {
+                    const a = Math.max(0, Math.min(255, Math.round(resultA)));
+                    table[dstA] = ((a << 24) | (b << 16) | (g << 8) | r) >>> 0;
+                }
+            }
+        }
+        color[0] = srcR;
+        color[1] = srcG;
+        color[2] = srcB;
+        color[3] = srcA;
+        return table;
     }
 
     /**

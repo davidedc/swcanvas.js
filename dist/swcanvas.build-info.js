@@ -1,7 +1,7 @@
 // SWCanvas Build Information
-// Generated: 2026-12-07T22:28:20.412Z
+// Generated: 2026-12-07T22:42:00.847Z
 window.SWCANVAS_BUILD_INFO = {
-  "timestamp": "2026-12-07T22:28:20.412Z",
+  "timestamp": "2026-12-07T22:42:00.847Z",
   "commit": "a9955e3",
   "commitFull": "a9955e3a6b3b6594b4d22591f48952fe6ac60170",
   "branch": "perf/blit-copy-and-silhouette-fill",

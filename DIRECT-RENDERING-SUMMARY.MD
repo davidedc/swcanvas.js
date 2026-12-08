@@ -1408,6 +1408,28 @@ current consumers:
      there; a fresh-process timing of the same draws, with or without copies before them, reads
      1.00×, and a rotated bilinear draw after copies 0.96× — the copies no longer share its type
      feedback.
+38. **DONE (2026-12-08): a solid `source-in` fill over the whole surface is a table lookup.**
+   Asked for by Fizzygum's silhouettes: a shadow is the caster's picture filled with the shadow
+   colour under `source-in`, over the whole scratch surface, and `_fillFullCoverCanvasWide` (the
+   full-cover arm of entry 15's note) blended every pixel through `CompositeOperations.blendPixel`
+   with a paint evaluated per pixel.
+   - With a `Color` paint and `globalAlpha` a number in [0, 1], `_fillSolidSourceIn` writes
+     each pixel as one 32-bit word from a 256-entry table indexed by the destination's alpha
+     (`_sourceInPixels`, rebuilt only when the resolved colour changes): blendPixel's
+     `source-in` — a transparent source or destination gives transparent black, otherwise the
+     source's colour at alpha `Math.round(srcA * (dstA / 255))`, transparent black where that
+     rounds to 0 — its closing clamps included. Gradients and patterns keep the per-pixel loop.
+   - Checked: `tests/core/105`, and the same 20,000-scene harness (whole, oversized, partial,
+     clipped and translated fills; opaque, translucent and transparent colours; varied
+     `globalAlpha`; gradients, which must not take it). `Rasterizer._disableSolidSourceInFill`
+     turns it off.
+   - 39× faster on a 1810×1390 surface (56.4 → 1.45 ms, a window-like picture with transparent
+     corners and a translucent edge) and 43× on 3620×2780 (226 → 5.3 ms).
+   - In Fizzygum, with entry 37 (a 1600×1000 window rotated 15°, both arms' switches on against
+     off in one page): the silhouette of its buffer 47.7 → 4.3 ms at dpr 1 (≈200 → 17.5 at
+     dpr 2); a frame in which a 44×44 button in it hides or shows 50 → 6.2 ms (212 → 20.2); a
+     frame of its 3D plot stepping 116–119 → 73–87 ms (473–491 → 300–342). The drag of that
+     window is the warp of its whole buffer, which neither arm touches (≈72 ms a frame either way).
 
 ---
 
