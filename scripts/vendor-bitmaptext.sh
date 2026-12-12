@@ -128,7 +128,9 @@ else
 
     SOURCE_SHA='(no git history)'
     SOURCE_DESCRIBE='(no git history)'
-    if [ -d "$SOURCE_ABS/.git" ]; then
+    # .git is a directory in a clone and a file in a worktree: either is a
+    # checkout whose HEAD the pin can name.
+    if [ -e "$SOURCE_ABS/.git" ]; then
         # Dirty check, scoped to the paths we actually vendor. Only enforced
         # when we'd be rewriting the pin — with --no-pin-update we accept the
         # state as-is (vendor from a local fork to test, leave the committed
@@ -213,7 +215,7 @@ if [ "$MODE" = 'local-source' ] && [ "$UPDATE_PIN" -eq 1 ] && [ "$SOURCE_SHA" !=
     echo "Pin updated: $SOURCE_SHA"
     # Warn (don't fail) if HEAD isn't on any public remote — a future from-pin
     # fetch from GitHub will 404 until this commit is pushed.
-    if [ -d "$SOURCE_ABS/.git" ]; then
+    if [ -e "$SOURCE_ABS/.git" ]; then
         UNREACHABLE="$(cd "$SOURCE_ABS" && git branch -r --contains HEAD 2>/dev/null | head -1 || true)"
         if [ -z "$UNREACHABLE" ]; then
             echo "WARNING: HEAD ($SOURCE_SHA) isn't reachable from any remote branch."
